@@ -69,7 +69,7 @@ int ptrace_writecntg(pid_t pid, unsigned long src, char *buf, size_t size);
 
 
 
-
+int cyc_num=0;
 
 
 
@@ -102,7 +102,7 @@ int traptype(pidinfo *trapthrd){
 
     unsigned long ret_tmp[200];
     
-    ptrace_readcntg(pid_chkp, chkp_rsp, &ret_tmp, 200*sizeof(unsigned long));
+    //ptrace_readcntg(pid_chkp, chkp_rsp, &ret_tmp, 200*sizeof(unsigned long));
     raise_ret=ptrace(PTRACE_PEEKDATA,pid_chkp,chkp_rsp,0);
     //int pret = ptrace(PTRACE_PEEKDATA,pid_chkp,chkp_rsp,raise_ret);
     
@@ -510,7 +510,9 @@ int tracedata(pid_t pid_chkp){
         {
             __THRD_SET_AHEAD(trap_thrd);
         }
+        fprintf(stdout,"thrd set ahead\n");
     }
+
     //fprintf(stdout,"stdout 1 \n status %lx \t thrdinfo %lx\n",status, trap_thrd->thrd_info);
     if(__THRD_IS_AHEAD(trap_thrd)!=0)
     {
@@ -518,7 +520,7 @@ int tracedata(pid_t pid_chkp){
         //已经更正了AHEAD状态。到这里可以保证AHEAD标志都是对的，WBLOCK也对的。
     }
 
-    fprintf(stdout,"record verifynum %llx \n",record_verifynum);
+    //fprintf(stdout,"record verifynum %llx \n",record_verifynum);
 
     if(status == THRD_WRITEBLOCK_FLAG)
     {
@@ -526,7 +528,7 @@ int tracedata(pid_t pid_chkp){
         fprintf(stdout,"write block \n",status);
         return status;
     }
-    fprintf(stdout,"stdout 2 \n %lx \t %lx \n",status, trap_thrd->thrd_info);
+    //fprintf(stdout,"stdout 2 \n %lx \t %lx \n",status, trap_thrd->thrd_info);
 
     if(__THRD_IS_AHEAD(trap_thrd)==0)
     {
@@ -554,11 +556,11 @@ int tracedata(pid_t pid_chkp){
     if(__THRD_IS_AHEAD(trap_thrd)==0)
     {
         
-        fprintf(stdout,"read thrd:%d type cfifo %lx thrd %lx \n",trap_thrd->pidno,cfifo_ro->save_status.traptype,trap_thrd->wr_entry->save_status.traptype);
+        //fprintf(stdout,"read thrd:%d type cfifo %lx thrd %lx \n",trap_thrd->pidno,cfifo_ro->save_status.traptype,trap_thrd->wr_entry->save_status.traptype);
         fprintf(stdout,"read thrd:%d chkp_num cfifo %lx thrd %lx \n",trap_thrd->pidno,cfifo_ro->save_status.chkp_num,trap_thrd->wr_entry->save_status.chkp_num);
         status=memcmp((void *)&(trap_thrd->wr_entry->save_status),(void *)&(cfifo_ro->save_status),sizeof(int)+sizeof(short)); //checknum+valid+type
         
-        fprintf(stdout,"read thrd:%lx checkstatus %lx",trap_thrd->wr_entry->save_status.chkp_num,cfifo_ro->save_status.chkp_num);
+        //fprintf(stdout,"read thrd:%lx checkstatus %lx",trap_thrd->wr_entry->save_status.chkp_num,cfifo_ro->save_status.chkp_num);
         fprintf(stdout,"read thrd:%d checkstatus %d",trap_thrd->pidno,status);
         if(status)
         {
@@ -569,9 +571,9 @@ int tracedata(pid_t pid_chkp){
             //如果落后进程RB状态，缓存不动，若领先进程RB，缓存清空并把读进程的写数据memcpy放头上
             //把读进程的数据放头上需要看读数据是不有效的，落后进程每次对比后的写项指针应该在对比后清空NUll
             //更新状态：，缓存清除RB、健康标志。
-            thrdstatus_set();
+            thrdstatus_set(trap_thrd,record_verifynum);
             
-            return 5;//先随便给给返回值，后续整理
+
         }else{
             //要更新检查点了
             save_chkp();
@@ -613,11 +615,76 @@ int tracedata(pid_t pid_chkp){
     //PEEKUSR在Arm平台上可以返回关键端的起始地址和寄存器
     //PEEKUSR在x86平台主要就是看寄存器的，要求写入的addr的低两位必须是0b00，否则-EOF，datap传入写空间指针
 
-    ptrace(PTRACE_CONT,pid_chkp,NULL,NULL);
+    ptrace(PTRACE_SYSCALL,pid_chkp,NULL,NULL);
+    
 
 
 
 }
+
+/*
+*系统调用信息修改
+*系统调用分为修改，不修改
+*修改的调用分为：1.要用父进程的信息 2.要对进程状态或者外部系统做修改，对应的1.直接拿父进程信息 2.短暂等待，等两个进程同步后修改父进程状态或外部系统
+*/
+
+
+int tmp_syscall(int pid){
+    cyc_num++;
+    if(cyc_num>20) 
+    {
+        perror("loop boom\n");
+        return -1;
+    }
+    int ptrace_ret,nr_syscall;
+    int status;
+
+    struct ptrace_syscall_info tmp_sysinfo;
+    struct pt_regs debug_regs;
+    tmp_sysinfo.op=PTRACE_SYSCALL_INFO_ENTRY;
+
+    ptrace_ret=ptrace(PTRACE_GETREGS,pid,0,&debug_regs);
+    ptrace_ret=ptrace(PTRACE_GET_SYSCALL_INFO,pid,sizeof(struct ptrace_syscall_info),&tmp_sysinfo);
+    nr_syscall=debug_regs.orig_rax;
+
+
+    fprintf(stdout,"syscall op:%d ,nr:%d ",tmp_sysinfo.op,tmp_sysinfo.entry.nr);
+    
+    if(tmp_sysinfo.op == PTRACE_SYSCALL_INFO_ENTRY )
+    {
+        //#TODO：修改系统调用逻辑
+        if(tmp_sysinfo.entry.nr==39)
+            debug_regs.orig_rax=110;
+        
+        ptrace_ret=ptrace(PTRACE_SETREGS,pid,0,&debug_regs);
+        //如果需要修改，监听的结束nr也将改变
+        nr_syscall=debug_regs.orig_rax;
+
+
+        //再处理同步
+        
+    }
+
+    //#TODO 不是所有的nr都有entry和exit，还需要额外的出口给只有entry——kill、exit；只有exit——seccomp
+
+    //单次提前return
+
+
+    //entry-exit匹配的，需要直到本次syscall正确退出
+    ptrace_ret=ptrace(PTRACE_SYSCALL,pid,0,0);
+    waitpid(pid,&status,0);
+    ptrace_ret=ptrace(PTRACE_GET_SYSCALL_INFO,pid,sizeof(struct ptrace_syscall_info),&tmp_sysinfo);
+    if(tmp_sysinfo.op == PTRACE_SYSCALL_INFO_EXIT)
+    {
+        fprintf(stdout,"syscall ret :%d\n",tmp_sysinfo.exit.rval);
+        return 0;
+    }else
+    {
+        tmp_syscall(pid);
+    }
+}
+
+
 /*
 关于页面映射需要补充的内容，pagemap数据项的格式
 [0:54]: PFN 页帧
@@ -751,7 +818,7 @@ int main(int argc, char *argv[]) {
      
     setenv("LD_PRELOAD","./codepatch.so",1);//name，value,overwrite=1
 
-    /*
+  /*
     void *dlhandler=dlopen("./codepatch.so",RTLD_LAZY);
     
     if(dlhandler){
@@ -762,7 +829,7 @@ int main(int argc, char *argv[]) {
         perror("dlopen error\n");
         return 1;//#TODO,失败就用elf读取的rela.plt处理
     }
-    */
+  */
 
 
     
@@ -777,7 +844,14 @@ int main(int argc, char *argv[]) {
 
     childinfo(pid_a,pid_b);
 
-
+        //在子进程暂停时修改ptrace设置，用于区分系统调用的代码
+        //在子进程因退出触发trace是，父进程waitpid(&status),拿到返回值status>>8 == (SIGTRAP | (PTRACE_EVENT_EXIT<<8))
+        //PTARCE_O_TRACEEXIT选项打开后,PTRACE_EVENT_EXIT事件会出现在被跟踪进程实际的死亡之前，也就是在exit被调用前抛出。
+        
+    int ptrace_ret;
+    ptrace_ret=ptrace(PTRACE_SETOPTIONS,pid_a,NULL,PTRACE_O_EXITKILL | PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXIT | PTRACE_O_TRACESYSGOOD);
+    //用signal_number ==(SIGTRAP | 0x80)区分出系统调用导致的trap
+    ptrace_ret=ptrace(PTRACE_SETOPTIONS,pid_b,NULL,PTRACE_O_EXITKILL | PTRACE_O_TRACECLONE | PTRACE_O_TRACESYSGOOD);
     /*
     这个位置可以给父进程挂独享的异常处理、信号捕获。
     */
@@ -785,51 +859,91 @@ int main(int argc, char *argv[]) {
     fatherhandler();
 
 
-    //在子进程暂停时修改ptrace设置，用于区分系统调用的代码
-    //在子进程因退出触发trace是，父进程waitpid(&status),拿到返回值status>>8 == (SIGTRAP | (PTRACE_EVENT_EXIT<<8))
-    //PTARCE_O_TRACEEXIT选项打开后,PTRACE_EVENT_EXIT事件会出现在被跟踪进程实际的死亡之前，也就是在exit被调用前抛出。
-    ptrace(PTRACE_SETOPTIONS,pid_a,NULL,PTRACE_O_TRACEEXIT);
-    //用signal_number ==(SIGTRAP | 0x80)区分出系统调用导致的trap
-    ptrace(PTRACE_SETOPTIONS,pid_a,NULL,PTRACE_O_TRACESYSGOOD);
+    siginfo_t entry_a_stop,entry_b_stop,trace_stopsig;
+    int status;
     
+    while(entry_a_stop.si_signo == SIGSTOP & entry_b_stop.si_signo == SIGSTOP){
+         ptrace(PTRACE_GETSIGINFO,pid_a,NULL,&entry_a_stop);
+         ptrace(PTRACE_GETSIGINFO,pid_b,NULL,&entry_b_stop);
+         sleep(1);
+         fprintf(stdout,"entry_a %d , entry_b %d",entry_a_stop.si_signo,entry_b_stop.si_signo);
+    }
 
+    ptrace(PTRACE_CONT,pid_a,NULL,NULL);
+    ptrace(PTRACE_CONT,pid_b,NULL,NULL);
+    get_so_vma(pid_a,bond1);
+    get_so_vma(pid_b,bond2);
 
-    //在子进程因退出触发trace是，父进程waitpid(&status),拿到返回值status>>8 == (SIGTRAP | (PTRACE_EVENT_EXIT<<8))
-    ptrace(PTRACE_SETOPTIONS,pid_b,NULL,PTRACE_O_TRACEEXIT);
-    //用signal_number ==(SIGTRAP | 0x80)区分出系统调用导致的trap
-    ptrace(PTRACE_SETOPTIONS,pid_b,NULL,PTRACE_O_TRACESYSGOOD);
-
-    
 
     /*
     #TODO：后续需要补充子进程pid与缓冲队列写入端口的链接
     */
 
-    ptrace(PTRACE_CONT,pid_a,NULL,NULL);
-    //必须等进程的exec触发暂停后才能在伪文件系统读到动态链接库的映射信息
-    get_so_vma(pid_a,bond1);
     
 
-    sleep(3); 
-    ptrace(PTRACE_CONT,pid_b,NULL,NULL); 
-    get_so_vma(pid_b,bond2);
-
+      //增加对系统调用的修改。
+    //ptrace(PTRACE_SYSCALL,pid_a,0,0);
+    //增加对系统调用的修改。
+    //ptrace(PTRACE_SYSCALL,pid_b,0,0);
     
 
-    
     /*
     等待捕获检查点信号，记录检查点捕获的信息。
     */
 
-    int status;
 
 
+    
 
-    while(1){
+
+    while(1)
+    {
+
         //等待所有子进程的返回信息、暂停信息
-        pid_chkp=waitpid(-1, &status, 0);
-//        pid_chkp=waitpid(-1, &status, WUNTRACED);WUNTRACED可返回停止的子进程的pid
+        pid_chkp=waitpid(-1, &status,0L);//0
+        ptrace_ret=ptrace(PTRACE_PEEKSIGINFO,pid_chkp,sizeof(siginfo_t),&trace_stopsig);
+
+        fprintf(stdout,"get signal status:%x ,pid:%d \n",status,pid_chkp);
         
+        cyc_num=0;
+        if(__WIFSTOPPED(status))
+        {
+            switch(__WSTOPSIG(status))
+            {
+                case (0x80|SIGTRAP):
+                    //syscall处
+                    //分类修改/不修改
+
+
+                    //syscall-entry-stop
+                    tmp_syscall(pid_chkp);
+
+
+                    //syscall-exit-stop
+
+                    break;
+                case SIGSTOP:
+                    //so_vma判断
+                
+                    
+
+                
+                
+            }
+        }
+        if(__WIFEXITED(status))
+        {
+            //#等所有进程结束
+            break;
+        }
+
+        ptrace_ret=ptrace(PTRACE_SYSCALL,pid_chkp,0,0);
+    }
+    free_chkpbuff();
+    return 0;
+}
+
+//        pid_chkp=waitpid(-1, &status, WUNTRACED);WUNTRACED可返回停止的子进程的pid
         /*
         status参数记录子进程退出信息
         对于正常终止的情况 [15:8]:退出状态，退出码, [7:0]:全零
@@ -838,9 +952,10 @@ int main(int argc, char *argv[]) {
         正常状态退出 status&0x7F == 0，WEXITSTATUS(status)返回退出码
         ptrace不符号一般情况，高8位被用于记录ptrace events
         */
+        /*
         if(status & 0x7F ){
-            /*信号处理部分*/
-            switch(status){
+        */    /*信号处理部分*/
+        /*    switch(status){
                 case CHILDSYSCALL_TRAP:
                     fprintf(stdout,"system_call,%X",status);
                     break; //系统调用，不要处理
@@ -850,17 +965,27 @@ int main(int argc, char *argv[]) {
                     //exit(0);
                 default :
                     fprintf(stdout,"%d pid_t thread raise signo %X\n",pid_chkp,(status&0x7F));
-                    tracedata(pid_chkp);
+                    //tracedata(pid_chkp);
                     
             }
         }else{
-            /*子进程正常退出，看退出原因*/
+        */    /*子进程正常退出，看退出原因*/
+       /*
             fprintf(stdout,"%d pid_t thread quit successful,exitcode %X\n",pid_chkp,WEXITSTATUS(status));
-           
         }
-        printf("get signal\n");
         
-    }
+        //int signal_terminate =WIFSIGNALED(status);
+        if(WIFSTOPPED(status)){
+            ptrace_ret=ptrace(PTRACE_PEEKSIGINFO,pid_chkp,sizeof(siginfo_t),&trace_stopsig);
+            //ptrace_ret=ptrace(PTRACE_GETSIGINFO,pid_chkp,sizeof(siginfo_t),&trace_stopsig);
+            //ptrace(PTRACE_GETSIGINFO,pid_chkp,0,&trace_stopsig);
+            tmp_syscall(pid_chkp);
+        
+        }
+        
+        printf("get signal status:%x ,retv:%d \n",status,pid_chkp);
+        
+    }*/
 /*
     
     //attach可跟踪子进程以外的进程。
@@ -891,9 +1016,6 @@ int main(int argc, char *argv[]) {
 
 */
     //dlclose(dlhandler);
-    free_chkpbuff();
-    return 0;
-}
 
 
 

@@ -1,6 +1,7 @@
 #ifndef DUPLICATE_SAVE_H
 #define DUPLICATE_SAVE_H
 
+
 #include <linux/ptrace.h>
 
 
@@ -26,7 +27,7 @@ int destory_chkp();
 
 void rollback(int signum);
 int unhealth_chk();
-int thrdstatus_set();
+int thrdstatus_set(pidinfo *trap_thrd,int record_verifynum);
 
 
 #endif

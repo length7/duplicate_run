@@ -24,7 +24,7 @@ static int cp_pfile(char *buff, FILE * fp){
         fprintf(stdout,"fopen or popen %s error \n",buff);
         exit(1);
     }
-
+    
     do{
         rc=fgetc(pfp);
         if(feof(pfp))
@@ -53,7 +53,7 @@ static char* rline(const char *seek_str,char * buff,int sizebuff,FILE * fp){
 
     while(fgets(buff,sizebuff,fp))
     {
-        fprintf(stdout,"%s",buff);
+        //fprintf(stdout,"%s",buff);
 
         if(strstr(buff,seek_str)!=NULL)
         {
@@ -71,6 +71,7 @@ static char* rline(const char *seek_str,char * buff,int sizebuff,FILE * fp){
  * @note: 执行路径下的隐藏.tmpfile就用于区分进程是归属于哪个处理器的，所以每次打开都是w属性。
  */
 int get_taskstat(pid_t pid_chkp){
+   
     FILE *tmpfp;
     char buff[128];
     char *endchar;
@@ -80,7 +81,7 @@ int get_taskstat(pid_t pid_chkp){
 
     getcwd(buff,128);
     strcat(buff,"/.tmpfile");
-    tmpfp=fopen(buff,"w+"); //需要读写权限
+    tmpfp=fopen(buff,"w+"); //需要读写权限;
 
     //这里是用stat好还是用status？stat只有一行，数空格键定位，status有标签，先用status
     snprintf(buff,128,"cat /proc/%d/status",pid_chkp);

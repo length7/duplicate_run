@@ -3,6 +3,16 @@
 #include <stdlib.h>
 #include  <execinfo.h>
 
+
+static int flag_firstin=1;
+/*
+//before dlopen
+__attribute__((constructor)) __attribute__((no_instrument_function)) void codepatch_init(){
+    fprintf(stdout,"codepatch init \n");
+    raise(SIGTRAP);
+}
+*/
+
 /*
 pre_handler需要根据传入指针计算出后续参数压栈的地址，传入参数值，并保留3条NOP给未来可能的其他操作
 */
@@ -57,7 +67,10 @@ func_enter 是在进入了func后，这里需要注意，读取传入参数是�
 2.读取传入参数，（##TODO后续结合工程实例写汇编代码）
 */
 void __cyg_profile_func_enter(void *func, void *caller) {
-    raise(SIGTRAP);
+    if(flag_firstin){
+        raise(SIGSTOP);
+    };
+    raise(SIGSTOP);
     __asm__ __volatile__("nop");
     __asm__ __volatile__("nop");
     __asm__ __volatile__("nop");
@@ -67,7 +80,13 @@ void __cyg_profile_func_enter(void *func, void *caller) {
     backtrace_symbols_fd(pvTraceBuf,dwTraceSize,stdout);
 */
     unsigned long long rip;
-    asm ("movq %%rip,  %%rax \t\n movq %%rax,%0\t\n":"=r"(rip));
+    __asm__ volatile ("call 1f \t\n" "1: \t\n" "pop %0 \t\n"
+        :"=r"(rip)
+        :
+        :"memory"
+    );
+    
+    flag_firstin=0;
     fprintf(stdout,"rip now func_enter :%p\n",rip);
     fprintf(stdout,"enter func : %p\n",func);
     fprintf(stdout,"enter func : %p\n",caller);
@@ -77,14 +96,18 @@ func_exit是退出前
 1.记录返回值
 */
 void __cyg_profile_func_exit(void *func, void *caller) {
-    raise(SIGTRAP);
+    raise(SIGSTOP);
     __asm__ __volatile__("nop");
     __asm__ __volatile__("nop");
     __asm__ __volatile__ ("nop");
     
     
     unsigned long long rip;
-    asm ("movq %%rip,  %0;":"=r"(rip));
+    __asm__ volatile ("call 1f \t\n" "1: \t\n" "pop %0 \t\n"
+        :"=r"(rip)
+        :
+        :"memory"
+    );
     fprintf(stdout,"rip now func_enter :%p\n",rip);
     fprintf(stdout,"func exit :%d\n",func);
 }

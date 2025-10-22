@@ -1,6 +1,5 @@
 #include "duplicate_common.h"
 #include "duplicate_save.h"
-#include <linux/ptrace.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -112,12 +111,12 @@ cfifo* cfifo_alloc(){
  */
 int cfifo_wr_valid(){
 
-    thrdbuff->chkp_rear->save_status.valid= 1;
+    thrdbuff->chkp_rear->save_status.valid=-1;
 
     unsigned int i=0;
     cfifo* countptr=thrdbuff->chkp_rear;
-    cfifo* countptr_end=thrdbuff->chkp_rear;
-    while ((countptr->next_chkp_point->save_status.valid==0) & (countptr->next_chkp_point!=countptr_end))
+    cfifo* countptr_terminate=countptr;
+    while ((countptr->next_chkp_point->save_status.valid==0 )& (countptr->next_chkp_point !=countptr_terminate))
     {
         i++;
         countptr=countptr->next_chkp_point;
@@ -125,7 +124,7 @@ int cfifo_wr_valid(){
 
     thrdbuff->chkp_rear=thrdbuff->chkp_rear->next_chkp_point;
     thrdbuff->buffsize=i;
-    fprintf(stdout,"wr_valid thrdbuff %p ,%d \n",thrdbuff->chkp_rear,thrdbuff->chkp_rear->pre_chkp_point->save_status.valid); 
+    
     return 0;
 }
 
@@ -141,17 +140,16 @@ int cfifo_pop_valid(){
         return -1;
     }
     thrdbuff->chkp_head->save_status.valid=0x00000000;
-    thrdbuff->chkp_head->save_status.chkp_num=0x00000000;
 
     unsigned int i=0;
     cfifo* countptr=thrdbuff->chkp_rear;
-    cfifo* countptr_end=thrdbuff->chkp_rear;
-    while ((countptr->next_chkp_point->save_status.valid==0)&(countptr->next_chkp_point != countptr_end))
+    cfifo* countptr_terminate=countptr;
+    while ((countptr->next_chkp_point->save_status.valid==0 )& (countptr->next_chkp_point !=countptr_terminate))
     {
         i++;
         countptr=countptr->next_chkp_point;
     }
-
+    i=i+1; 
     thrdbuff->chkp_head=thrdbuff->chkp_head->next_chkp_point;
     thrdbuff->buffsize=i;
     
@@ -160,7 +158,7 @@ int cfifo_pop_valid(){
 
 
 /**
- * return:队列项的数量
+ * return:队列空闲项的数量
  */
 int cfifo_items(){
     return thrdbuff->buffsize;
@@ -195,8 +193,9 @@ cfifo* cfifo_r(){
         {
             return rd_ptr;
         }else{
-            fprintf(stdout,"thrdbuff read entry validstatus error\n");
+            fprintf(stdout,"thrdbuff read entry validstatus error,size %d,rear %lp,head %lp\n",thrdbuff->buffsize,thrdbuff->chkp_rear,thrdbuff->chkp_head);
             exit(1);
+            //valid == 0,也就是说写无效？
         }        
     }else{
         //队列是空，也即是当前进程可能处于领先状态。
@@ -233,7 +232,7 @@ cfifo* cfifo_r(){
 int new_verifynum(cfifo* newdata){
     //#TODO:修改校验和生成。
     
-    struct pt_regs *rawdata =&(newdata->save_status.curr_regs); //不应包含chkp_num，ESP。
+    struct pt_regs *rawdata = &(newdata->save_status.curr_regs); //不应包含chkp_num，ESP。
     
     //清空校验位
     newdata->save_status.chkp_num=0;
@@ -245,25 +244,31 @@ int new_verifynum(cfifo* newdata){
 
     if(newdata->save_status.traptype == 1)
     {
+        tmpdata=1;
         //进入检查点，检查调用方寄存器
-        //tmpdata=tmpdata^(rawdata->rdi); //pid
+        //tmpdata=tmpdata^(rawdata->rdi);
         //tmpdata=tmpdata^(rawdata->rsi);
-        tmpdata=tmpdata^(rawdata->orig_rax); //pid
+        //tmpdata=tmpdata^(rawdata->rdx);
+        //tmpdata=tmpdata^(rawdata->rcx);
         //tmpdata=tmpdata^(rawdata->r8);
         //tmpdata=tmpdata^(rawdata->r9);
     }else if(newdata->save_status.traptype == 3){
+        tmpdata=3;
         //返回前，检查被调用方保存寄存器
-        tmpdata=tmpdata^(rawdata->orig_rax);
         //tmpdata=tmpdata^(rawdata->r13);
         //tmpdata=tmpdata^(rawdata->r14);
         //tmpdata=tmpdata^(rawdata->r15);
+        //tmpdata=tmpdata^(rawdata->rbx);
     }else{
-        //手动检查点，数据内容未知,RSI
-        tmpdata=rawdata->rax;
+        //手动检查点，数据内容未知，检查栈指针相对栈底的偏移
+        tmpdata=2;
+        //tmpdata=rawdata->rsp - rawdata->rbp;
     }
 
-    new_verifynum=(*long2int)+(*(long2int+1));
-    fprintf(stdout,"newverify: - %x , \n",new_verifynum);
+    //new_verifynum=(*long2int)+(*(long2int+1));
+    new_verifynum=*(long2int);
+    fprintf(stdout,"verifynum %d\n",new_verifynum);
+
     newdata->save_status.chkp_num=new_verifynum;
 
     return new_verifynum;
@@ -298,6 +303,7 @@ int check_verifynum(int ppid_verifynum,pidinfo* trap_thrd){
         }
     }else{
         __THRD_UNSET_AHEAD(trap_thrd);
+        fprintf(stdout,"thrd ahead unset because of check verifynum\n");
     }
     return 0;
 }
@@ -321,11 +327,11 @@ int thrd_update_verifynum(int *ppid_verifynum,pidinfo* trap_thrd){
     {
         //领先的进程才是真正会更改ppidd的verifynum的进程！
         cfifo_wr_valid();
-        *ppid_verifynum = trap_thrd->wr_entry->save_status.chkp_num;
-        trap_thrd->old_verifynum = trap_thrd->wr_entry->save_status.chkp_num;
+        *ppid_verifynum = (*ppid_verifynum )+ trap_thrd->wr_entry->save_status.chkp_num;
+        trap_thrd->old_verifynum =trap_thrd->old_verifynum + trap_thrd->wr_entry->save_status.chkp_num;
     }else{
         cfifo_pop_valid();
-        trap_thrd->old_verifynum = trap_thrd->wr_entry->save_status.chkp_num;
+        trap_thrd->old_verifynum = trap_thrd->old_verifynum + trap_thrd->wr_entry->save_status.chkp_num;
     }
     trap_thrd->wr_entry=NULL;
     return *ppid_verifynum;
@@ -349,13 +355,6 @@ int init_chkp(){
     }
 }
 
-int destory_chkp(){
-    fclose(global_chkp->ss_all);
-    fclose(global_chkp->ss_part);
-    fclose(global_chkp->ss_tmp);
-    free(global_chkp);
-}
-    
 /**
  * return:
  * parameter:
@@ -393,13 +392,20 @@ int save_chkp(){
 }
 
 void rollback(int signum){
-
+    fprintf(stdout,"thrd rollback\n");
 }
 
 int unhealth_chk(){
 
 }
 
-int thrdstatus_set(){
+//
+int thrdstatus_set(pidinfo *setthrd,int record_verifynum){
+    //
+
     
+    //临时恢复
+    setthrd->old_verifynum=record_verifynum;
+
+
 }
