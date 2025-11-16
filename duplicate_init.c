@@ -182,7 +182,7 @@ pid_t create_usrthd(char* usrelf, char **usrargv, int env_cpu){
 
     pid_t pid_usr;
     // 创建子进程A
-    pid_usr = fork();
+    pid_usr = vfork();
     //为了避免创建进程的等待期间错过第一进程的信号，attach需要提前到exec之前。
     
     //ptrace(PTRACE_ATTACH,pid_usr,NULL,NULL); 

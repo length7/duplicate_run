@@ -1,10 +1,13 @@
 #ifndef _DUPLICATE_COMMON_H
 #define _DUPLICATE_COMMON_H
 
-#include <sys/types.h>
-#include <linux/ptrace.h> 
+
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
+#include <sys/user.h>
+#include <sys/ptrace.h>
+#include <asm/ptrace.h>
 
 #define CHKP_ENTRY_MAX_ELEM 10
 
@@ -60,7 +63,19 @@ typedef struct s_retaddr{
 }retaddr;
 
 
-
+typedef struct s_sysinfo{
+    int event_type; 
+    int called_nr;
+    long ret_value;
+    long ip;
+    long rsp;
+    long arg0;
+    long arg1;
+    long arg2;
+    long arg3;
+    long arg4;
+    long arg5;
+}sysevent;
 
 //#TODO: 考虑到最后，临时的栈的信息还是应该和寄存器上下文信息放在一起
 //需要的信息有：栈基对栈底的偏移、栈帧对栈基的偏移（分配空间大小）、临时存储的指针
@@ -74,6 +89,7 @@ typedef struct s_chkpregs{
 
 typedef struct s_chklink{
     ucontexts save_status;
+    sysevent save_events;
     unsigned long *tmp_stack;
     struct s_chklink *pre_chkp_point;
     struct s_chklink *next_chkp_point;
@@ -89,6 +105,8 @@ typedef struct s_chkp_buff{
 
 typedef struct s_savepoint{
     ucontexts save_status;
+    sysevent* save_events;
+    cfifo tmp_slice;
     FILE *ss_all; //从main开始的完整的栈
     FILE *ss_part;//如果进入了type1的检查点就从此文件头开始写
     FILE *ss_tmp;//进入type2就开始写这个
@@ -119,5 +137,8 @@ extern chkp_buff *thrdbuff;
 extern savepoint *global_chkp;
 
 //extern chkp_buff *chkp_pid_a,*chkp_pid_b;
+
+int ptrace_readcntg(pid_t pid, unsigned long src, char *buf, size_t size);
+int ptrace_writecntg(pid_t pid, unsigned long src, char *buf, size_t size);
 
 #endif

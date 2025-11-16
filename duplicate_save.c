@@ -134,7 +134,7 @@ int cfifo_wr_valid(){
  * #TODO：此函数应该是原子的！！
  */
 int cfifo_pop_valid(){
-    if(memcmp(&(global_chkp->save_status),&(thrdbuff->chkp_head->save_status),sizeof(ucontexts)))
+    if(memcmp(&(global_chkp->tmp_slice.save_events),&(thrdbuff->chkp_head->save_events),8))
     {    
         fprintf(stdout,"error in cfifo_pop,not saved in global_chkp\n");
         return -1;
@@ -308,6 +308,18 @@ int check_verifynum(int ppid_verifynum,pidinfo* trap_thrd){
     return 0;
 }
 
+/*
+*@function:在buff项写入有效后，撤销另一个pidinfo记录中的AHEAD标签。
+*也就是说，AHEAD在每次写入分配前set更新，在每次写入完成后unset更新。
+*/
+void ahead_flag_update(pidinfo* trap_thrd){
+    pidinfo* unset;
+    if(trap_thrd==&(pid_infos[0]))
+        unset=&(pid_infos[1]);
+    else
+        unset=&(pid_infos[0]);
+    __THRD_UNSET_AHEAD(unset);
+}
 /**
  * @return: 父进程最新的校验值
  * @parameter: ppid_verifynum 父进程中原本的校验值
@@ -329,6 +341,7 @@ int thrd_update_verifynum(int *ppid_verifynum,pidinfo* trap_thrd){
         cfifo_wr_valid();
         *ppid_verifynum = (*ppid_verifynum )+ trap_thrd->wr_entry->save_status.chkp_num;
         trap_thrd->old_verifynum =trap_thrd->old_verifynum + trap_thrd->wr_entry->save_status.chkp_num;
+        ahead_flag_update(trap_thrd);
     }else{
         cfifo_pop_valid();
         trap_thrd->old_verifynum = trap_thrd->old_verifynum + trap_thrd->wr_entry->save_status.chkp_num;
@@ -391,7 +404,7 @@ int save_chkp(){
     
 }
 
-void rollback(int signum){
+void rollback(){
     fprintf(stdout,"thrd rollback\n");
 }
 
@@ -409,3 +422,79 @@ int thrdstatus_set(pidinfo *setthrd,int record_verifynum){
 
 
 }
+/*
+*更新正确的标签，AHEAD;
+*给thrd分配写项空间
+*return ：返回状态用于后续的流程控制
+* WRITE_BLOCK
+* 
+*/
+int thrd_update_status(int pid_chkp, int record_verifynum, cfifo* tmp_slice){
+    pidinfo *trap_thrd;
+
+    if(pid_infos[0].pidno==pid_chkp)
+    {
+        trap_thrd=&pid_infos[0];
+    }else{
+        trap_thrd=&pid_infos[1];
+    }
+
+    if(__glibc_unlikely(__THRD_IS_ROLLBACK(trap_thrd))){
+        //设置进程回退到检查点。
+
+        //UNHEALTH标识取消
+        //AHEAD标识取消
+        //rollback标志取消
+        //然后开始执行 CNT
+    }
+
+    int status=0;//0 = 状态正确，继续执行， else可以提前返回，不要触发cont pid
+    int cfifo_available=cfifo_items();
+    //应先修正AHEAD状态，再用状态分配空间
+    if(cfifo_available==CHKP_ENTRY_MAX_ELEM)
+    {
+        if(__THRD_IS_AHEAD(trap_thrd)==0)
+        {
+            __THRD_SET_AHEAD(trap_thrd);
+        }
+        fprintf(stdout,"thrd set ahead\n");
+    }else if (cfifo_available == 0)
+    {
+        /* code */
+        __THRD_SET_WRITEBLOCK(trap_thrd);
+        fprintf(stdout,"write block \n",status);
+        return THRD_WRITEBLOCK_FLAG;
+    }
+    
+
+    //fprintf(stdout,"stdout 1 \n status %lx \t thrdinfo %lx\n",status, trap_thrd->thrd_info);
+    if(__THRD_IS_AHEAD(trap_thrd)!=0)
+    {
+        //check通过才给领先进程分配了写空间
+        status=check_verifynum(record_verifynum,trap_thrd);
+        //已经更正了AHEAD状态。到这里可以保证AHEAD标志都是对的，WBLOCK也对的。
+        if(status == THRD_WRITEBLOCK_FLAG)
+        {
+            //写阻塞了，不需要后续的CONT，挂着
+            fprintf(stdout,"write block \n",status);
+            return THRD_WRITEBLOCK_FLAG;
+        }
+        return THRD_AHEAD_FLAG;
+    }else{
+        //不阻塞、不领先，是读进程
+        trap_thrd->wr_entry=tmp_slice;
+        /*
+        cfifo_ro=cfifo_r();
+        if(cfifo_ro==NULL)
+        {
+            //读到数据是空，说明缓存中没有待检测的数据，当前wr_entr y拿到的是最新的数据
+            //应将此进程设置成AHEAD
+            //但此前的verify_num检测应该已经校正过AHEAD,也就是说写入是不连续。这里应报错
+            fprintf(stdout,"THRD seq error，thrd oldverifynum:%llx,trap_oldvernum:%llx,cfifoItem:%d \n",record_verifynum,trap_thrd->old_verifynum,cfifo_items());
+            //exit(1);
+        }
+        */
+        return 0;
+    }
+}
+

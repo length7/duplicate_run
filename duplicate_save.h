@@ -3,7 +3,7 @@
 
 
 #include <linux/ptrace.h>
-
+#include "duplicate_common.h"
 
 #define BUFFSIZE 10
 
@@ -25,9 +25,9 @@ int init_chkp();
 int save_chkp();
 int destory_chkp();
 
-void rollback(int signum);
+void rollback();
 int unhealth_chk();
 int thrdstatus_set(pidinfo *trap_thrd,int record_verifynum);
-
+int thrd_update_status(int pid_chkp, int record_verifynum, cfifo* tmp_slice);
 
 #endif
