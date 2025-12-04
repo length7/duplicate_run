@@ -4,6 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+//dir相关
+#include <sys/types.h>
+#include <sys/stat.h>
+
 chkp_buff *thrdbuff;
 cfifo *release_cptr;
 
@@ -19,7 +23,6 @@ int cfifo_pop_valid();
  * 
  * 
  * 
- * ###!!!初始化 的链表链接出错了！！
  */
 cfifo* create_chkpbuff(int buffcap){
     cfifo *cptr,*headptr;
@@ -134,9 +137,9 @@ int cfifo_wr_valid(){
  * #TODO：此函数应该是原子的！！
  */
 int cfifo_pop_valid(){
-    if(memcmp(&(global_chkp->tmp_slice.save_events),&(thrdbuff->chkp_head->save_events),8))
+    if(memcmp(&(global_compare->tmp_slice.save_events),&(thrdbuff->chkp_head->save_events),8))
     {    
-        fprintf(stdout,"error in cfifo_pop,not saved in global_chkp\n");
+        fprintf(stdout,"error in cfifo_pop,not saved in global_compare\n");
         return -1;
     }
     thrdbuff->chkp_head->save_status.valid=0x00000000;
@@ -350,36 +353,26 @@ int thrd_update_verifynum(int *ppid_verifynum,pidinfo* trap_thrd){
     return *ppid_verifynum;
 }
 
-/**
- * function: 检查fifo
- */
-int init_chkp(){
-    global_chkp=calloc(1,sizeof(savepoint));
-    global_chkp->ss_all=fopen(CHKP_ALL_STACK_FILE,"w");
-    global_chkp->ss_part=fopen(CHKP_PART_STACK_FILE,"w");
-    global_chkp->ss_tmp=fopen(CHKP_TMP_STACK_FILE,"w");
 
-    if(global_chkp->ss_all==NULL | global_chkp->ss_part== NULL | global_chkp->ss_tmp==NULL)
-    {
-        fprintf(stdout,"init chkp file error\n");
-        exit(1);
-    }else{
-        //global_chkp->
-    }
-}
 
 /**
  * return:
  * parameter:
- * function: 读队列项
+ * function:把当前备份路径下的文件都复制一份，放入下一个路径里。
+ * 考虑怎么做路径复用，能不能用懒拷贝 
+ * 把执行进程的.用户打开文件表,fd_array指向转移到新的目录下。
+ * 后续执行过程中，如果有的写入文件，在文件写之前拷贝一份给上一个路径。
+ * 
+ * rsync
+ * 
  */
 
 int save_chkp(){
-    global_chkp->save_status=thrdbuff->chkp_head->save_status;
+    global_compare->save_status=thrdbuff->chkp_head->save_status;
     
     static int log=0;
     
-    switch (global_chkp->save_status.traptype){
+    switch (global_compare->save_status.traptype){
         case 1:
             //
             fprintf(stdout,"func entr\n");
@@ -404,6 +397,13 @@ int save_chkp(){
     
 }
 
+
+/**
+ * return:
+ * parameter:
+ * function: 
+ * 恢复后的执行过程中，如果有的写入文件，都应该能在当前bak路径下找。
+ */
 void rollback(){
     fprintf(stdout,"thrd rollback\n");
 }
@@ -468,7 +468,7 @@ int thrd_update_status(int pid_chkp, int record_verifynum, cfifo* tmp_slice){
     
 
     //fprintf(stdout,"stdout 1 \n status %lx \t thrdinfo %lx\n",status, trap_thrd->thrd_info);
-    if(__THRD_IS_AHEAD(trap_thrd)!=0)
+    if(__THRD_IS_AHEAD(trap_thrd) !=0 )
     {
         //check通过才给领先进程分配了写空间
         status=check_verifynum(record_verifynum,trap_thrd);

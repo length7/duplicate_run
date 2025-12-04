@@ -6,6 +6,7 @@
 #include <linux/ptrace.h>
 #include <sys/wait.h>
 #include <sys/syscall.h>
+#include <sys/reg.h>
 #include <unistd.h>
 
 
@@ -98,6 +99,10 @@ int substitude(int orig_syscall){
     return substitude_nr;
 }
 
+int substitude_args(struct pt_regs* debugregs){
+    
+}
+
 /*
 *@return:返回系统调用类型
 * -1 ：写阻塞类型，不允许单独执行，父进程模拟
@@ -116,6 +121,70 @@ int block(int syscall_nr){
     }*/
 }
 
+int rerun_thrd(int pid){
+    ptrace(PTRACE_SYSCALL,pid,0,0);
+}
+int thrd_syscall_modify(int nr){
+    long pad[4];
+    struct pt_regs debug_regs={0};
+    int pid_a,status_a;
+    int pid_b,status_b;
+    pid_a=pid_infos[0].pidno;
+    pid_b=pid_infos[1].pidno;
+    
+
+    switch(nr){
+        case SYS_write:
+            status_a=ptrace(PTRACE_GETREGS,pid_a,0,&debug_regs);
+            debug_regs.rdx=0;
+            status_a=ptrace(PTRACE_SETREGS,pid_a,0,&debug_regs);
+            status_b=ptrace(PTRACE_GETREGS,pid_b,0,&debug_regs);
+            debug_regs.rdx=0;
+            status_b=ptrace(PTRACE_SETREGS,pid_b,0,&debug_regs);
+            break;
+        default:
+    }
+    return 0;
+}
+
+int thrd_syscall_exec(pidinfo* trap_thrd,int nr,long ret){
+    long pad[4];
+    struct pt_regs debug_regs={0};
+    int pid_a,status_a;
+    int pid_b,status_b;
+    pid_a=pid_infos[0].pidno;
+    pid_b=pid_infos[1].pidno;
+
+    struct ptrace_syscall_info tmp_sysinfo;
+
+    ptrace(PTRACE_SYSCALL,pid_a,0,0);
+    waitpid(pid_a,&status_a,0);
+    ptrace(PTRACE_GETREGS,pid_a,0,&debug_regs);
+    ptrace(PTRACE_GET_SYSCALL_INFO,pid_a,sizeof(struct ptrace_syscall_info),&tmp_sysinfo);
+    
+    //debug_regs.orig_rax=1;
+    debug_regs.rax=ret;
+    debug_regs.rdx=ret;
+    ptrace(PTRACE_SETREGS,pid_a,0,&debug_regs);
+
+    ptrace(PTRACE_SYSCALL,pid_b,0,0);
+    waitpid(pid_b,&status_b,0);
+    ptrace(PTRACE_GETREGS,pid_b,0,&debug_regs);
+    ptrace(PTRACE_GET_SYSCALL_INFO,pid_b,sizeof(struct ptrace_syscall_info),&tmp_sysinfo);
+    //debug_regs.orig_rax=1;
+    debug_regs.rax=ret;
+    debug_regs.rdx=ret;
+    ptrace(PTRACE_SETREGS,pid_b,0,&debug_regs);
+
+    if(trap_thrd->pidno==pid_a)
+        ptrace(PTRACE_SYSCALL,pid_b,0,0);
+    else
+        ptrace(PTRACE_SYSCALL,pid_a,0,0);
+
+    return 0;
+}
+
+
 /*
 *仿真写，拦截写操作后，获取fd目标，写入
 */
@@ -124,6 +193,7 @@ int syscall_emu(pidinfo* trap_thrd){
     int count;
     char buff[4096];
     int flag=0;
+    int emu_ret;
     int nr=trap_thrd->wr_entry->save_events.called_nr;
     // 1. 获取目标进程的 pidfd
     int pidfd = syscall(SYS_pidfd_open, trap_thrd->pidno, 0);
@@ -132,14 +202,14 @@ int syscall_emu(pidinfo* trap_thrd){
         return 1;
     }
 
-    snprintf(buff,sizeof(4),"emu:");
+    snprintf(buff,sizeof(5),"emu:");
     //确定函数参数
     switch(nr)
     {
         case SYS_write:
             targetfd=trap_thrd->wr_entry->save_events.arg0;
-            targetfd=targetfd+4;
             count=trap_thrd->wr_entry->save_events.arg2;
+            count=count+4;
             ptrace_readcntg(trap_thrd->pidno,trap_thrd->wr_entry->save_events.arg1,&(buff[4]),count);
     }
 
@@ -152,11 +222,21 @@ int syscall_emu(pidinfo* trap_thrd){
     }
     fprintf(stdout,"getfd ret %d \n",ret);
 
-    //执行
-    write(ret,buff,count);
-
+    //父进程模拟执行
+    switch(nr)
+    {
+        case SYS_write:
+            emu_ret=write(ret,buff,count);
+    }
+    
+    fprintf(stdout,"check write success %d \n",emu_ret);
     close(ret);
     close(pidfd);
+
+    //子进程接收模拟结果
+    thrd_syscall_modify(nr);
+    thrd_syscall_exec(trap_thrd,nr,emu_ret);
+
     return 0;
 
 }
@@ -318,7 +398,11 @@ int tracedata(pid_t pid_chkp){
 
 
 }
-
+/*
+*系统调用信息修改
+*系统调用分为修改，不修改
+*修改的调用分为：1.要用父进程的信息 2.要对进程状态或者外部系统做修改，对应的1.直接拿父进程信息 2.短暂等待，等两个进程同步后修改父进程状态或外部系统
+*/
 /*
 *调用处理
 *return -2：递归深度问题
@@ -352,12 +436,14 @@ int tmp_syscall(int pid, int cyc_num,sysevent* sysinfo) {
 
     //nr_syscall=debug_regs.orig_rax;
     nr_syscall=tmp_sysinfo.entry.nr;
-    fprintf(stdout,"syscall op:%d ,nr:%d ",tmp_sysinfo.op,tmp_sysinfo.entry.nr);
+    fprintf(stdout,"syscall op:%d ,nr:%d \n",tmp_sysinfo.op,tmp_sysinfo.entry.nr);
     ptrace_readcntg(pid,tmp_sysinfo.stack_pointer,tmp1,4096);
     if(tmp_sysinfo.op == PTRACE_SYSCALL_INFO_ENTRY )
     {
         //#TODO：修改系统调用逻辑
         debug_regs.orig_rax=substitude(nr_syscall);
+        substitude_args(&debug_regs);
+
         ptrace_ret=ptrace(PTRACE_SETREGS,pid,0,&debug_regs);
         //如果需要修改，监听的结束nr也将改变
         nr_syscall=debug_regs.orig_rax;
@@ -375,8 +461,9 @@ int tmp_syscall(int pid, int cyc_num,sysevent* sysinfo) {
 
      
     //再处理同步
-    if(sysinfo->event_type < 0){
+    if( tmp_sysinfo.op == PTRACE_SYSCALL_INFO_ENTRY & sysinfo->event_type < 0){
         return sysinfo->event_type;
+
     }else{
         //entry-exit匹配的，需要直到本次syscall正确退出
         ptrace_ret=ptrace(PTRACE_SYSCALL,pid,0,0);

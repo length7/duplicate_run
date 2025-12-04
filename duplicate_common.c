@@ -3,10 +3,11 @@
 
 retaddr pid_a_codepatch_ret,pid_b_codepatch_ret;
 pidinfo pid_infos[2];
-
+bakinfo bak_infos[2];
+bakpool bak_pool;
 
 chkp_buff *chkp_pid_a,*chkp_pid_b;
-savepoint *global_chkp;
+comparepoint *global_compare;
 
 
 int ptrace_readcntg(int pid, unsigned long src, char *buf, size_t size){

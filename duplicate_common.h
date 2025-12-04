@@ -4,11 +4,14 @@
 
 #include <stdlib.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <string.h>
+#include <pthread.h>
 #include <sys/user.h>
 #include <sys/ptrace.h>
 #include <asm/ptrace.h>
 
+#define BAK_THRD_LAYER 3
 #define CHKP_ENTRY_MAX_ELEM 10
 
 #define THRD_AHEAD_FLAG 0x0001
@@ -103,17 +106,27 @@ typedef struct s_chkp_buff{
 }chkp_buff;
 
 
-typedef struct s_savepoint{
+typedef struct s_compare_point{
     ucontexts save_status;
     sysevent* save_events;
     cfifo tmp_slice;
-    FILE *ss_all; //从main开始的完整的栈
-    FILE *ss_part;//如果进入了type1的检查点就从此文件头开始写
-    FILE *ss_tmp;//进入type2就开始写这个
-    FILE *ss_mask;//对存储区域做掩码，是mask区域的数据不存、不对比。
-
     //stack start rand offset，use rsp-rbp
-}savepoint;
+}comparepoint;
+
+typedef struct s_bak_path{
+    unsigned short next_path;
+    unsigned short used;
+    char suffix[BAK_THRD_LAYER+1];
+    pthread_spinlock_t lock;
+}bakpool;
+
+typedef struct s_bak_thrd
+{
+    pid_t pidno_bak[BAK_THRD_LAYER];//备份pid号
+    uint32_t count;//0-3
+    uint32_t top;//index of pidno_bak;
+    pthread_spinlock_t lock; 
+}bakinfo;
 
 typedef struct s_pidinfo{
     pid_t pidno;
@@ -126,15 +139,19 @@ typedef struct s_pidinfo{
     //[6]=回退状态，[5]=高优先级选中恢复，[4]=低优先级选中恢复，
     //[3:1]=异常健康状态，regs,ss,data。[0]=领先。
     unsigned int old_verifynum;//当队列中写入检查看到的校验值不同，说明可能进度出错，或当前已不是进度领先的进程。
-    unsigned long stack_start;//栈有随机的偏移，两个进程的栈起始地址也许不同，需要记录初始地址。
-
+    uint32_t layer;//记录层级
+    bakinfo *bak;
 }pidinfo;
 
+
+
+extern bakpool bak_pool;
+extern bakinfo bak_infos[];
 extern retaddr pid_a_codepatch_ret,pid_b_codepatch_ret;
 extern pidinfo pid_infos[];
 extern cfifo *release_cptr;
 extern chkp_buff *thrdbuff;
-extern savepoint *global_chkp;
+extern comparepoint *global_compare;
 
 //extern chkp_buff *chkp_pid_a,*chkp_pid_b;
 

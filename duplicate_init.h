@@ -23,7 +23,10 @@
 #define ENVFILEB_PATH "./b_envinfo"
 
 extern retaddr pid_a_codepatch_ret,pid_b_codepatch_ret;
+extern bakpool bak_pool;
+extern bakinfo bak_infos[];
 extern pidinfo pid_infos[];
+
 
 int cpu_bonding(pid_t thd_id,int childCPU);
 
@@ -34,5 +37,7 @@ int get_so_vma(pid_t pid_chkp, int pretag);
 int get_taskstat(pid_t pid_chkp);
 
 void childinfo(pid_t pid_a, pid_t pid_b);
+
+int init_chkp();
 
 #endif

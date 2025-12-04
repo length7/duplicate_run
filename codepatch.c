@@ -2,9 +2,43 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include  <execinfo.h>
+#include <linux/sched.h>
 
+#include <sys/ptrace.h>
+
+
+#include <sched.h>
+#include <signal.h>
+#include <unistd.h>
+
+__attribute__((no_instrument_function))  int thrd_stop(){
+    int ppid=getppid();
+    int ret=kill(ppid,SIGUSR1);
+}
+
+__attribute__((no_instrument_function)) int copy_thrd(int pid_chkp){
+
+    int flag= CLONE_IO|CLONE_THREAD |CLONE_SYSVSEM|  CLONE_PTRACE;
+    //把fn压入用户栈中然后引发系统调用，返回用户模式后下一条指令就是fn
+    //clone(,child_stack,flag,args);
+
+    int thrd=fork();
+    raise(SIGTRAP);
+    /*
+    if(thrd<0){
+        perror("chkp created failed\n");
+    }else if(thrd==0){
+        //子进程此处可TRAP暂停
+        __raise(SIGTRAP);
+    }else{
+        __raise(SIGSTOP);
+    }
+    */
+    
+}
 
 static int flag_firstin=1;
+static int mon_pid=0;
 /*
 //before dlopen
 __attribute__((constructor)) __attribute__((no_instrument_function)) void codepatch_init(){
@@ -67,10 +101,13 @@ func_enter 是在进入了func后，这里需要注意，读取传入参数是�
 2.读取传入参数，（##TODO后续结合工程实例写汇编代码）
 */
 void __cyg_profile_func_enter(void *func, void *caller) {
-    if(flag_firstin){
+    if(__glibc_unlikely(flag_firstin)){
+        mon_pid=getppid();
+        //mon_pid=471081;
         raise(SIGSTOP);
+        flag_firstin=0;
     };
-    raise(SIGSTOP);
+    //raise(SIGSTOP);
     __asm__ __volatile__("nop");
     __asm__ __volatile__("nop");
     __asm__ __volatile__("nop");
@@ -78,7 +115,7 @@ void __cyg_profile_func_enter(void *func, void *caller) {
     void *pvTraceBuf[10];
     int dwTraceSize = backtrace(pvTraceBuf,10)
     backtrace_symbols_fd(pvTraceBuf,dwTraceSize,stdout);
-*/
+
     unsigned long long rip;
     __asm__ volatile ("call 1f \t\n" "1: \t\n" "pop %0 \t\n"
         :"=r"(rip)
@@ -86,16 +123,33 @@ void __cyg_profile_func_enter(void *func, void *caller) {
         :"memory"
     );
     
-    flag_firstin=0;
+    
     fprintf(stdout,"rip now func_enter :%p\n",rip);
     fprintf(stdout,"enter func : %p\n",func);
     fprintf(stdout,"enter func : %p\n",caller);
-}
+*/
+
+    }
 /*
 func_exit是退出前
 1.记录返回值
 */
 void __cyg_profile_func_exit(void *func, void *caller) {
+    int bak_flag;
+    int pret;
+    bak_flag=fork();
+    if(bak_flag ==0 )
+    {
+        //更改parent，备份进程指定收养人
+        pret=ptrace(PTRACE_ATTACH,mon_pid,NULL,NULL);
+
+
+        //INTERRUPT的状态不发信号，WSTOPSIG(status)==SIGTRAP
+
+        //根据手册，ATTACH附加发SIGSTOP。如果在进程附加期间有其他信号被同时送达tracer，
+        //导致SIGSTOP丢失，tracer有一定可能会因收不到信号使其一直阻塞。
+
+    }
     raise(SIGSTOP);
     __asm__ __volatile__("nop");
     __asm__ __volatile__("nop");
@@ -108,7 +162,7 @@ void __cyg_profile_func_exit(void *func, void *caller) {
         :
         :"memory"
     );
-    fprintf(stdout,"rip now func_enter :%p\n",rip);
-    fprintf(stdout,"func exit :%d\n",func);
+    //fprintf(stdout,"rip now func_enter :%p\n",rip);
+    //fprintf(stdout,"func exit :%d\n",func);
 }
 

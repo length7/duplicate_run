@@ -21,7 +21,6 @@ int new_verifynum(cfifo* newdata);
 int check_verifynum(int ppid_verifynum,pidinfo* trap_thrd);
 int thrd_update_verifynum(int *ppid_verifynum,pidinfo* trap_thrd);
 
-int init_chkp();
 int save_chkp();
 int destory_chkp();
 

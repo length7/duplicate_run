@@ -5,6 +5,10 @@
 #include "codepatch_info.h"
 #include "duplicate_common.h"
 
+//dir相关
+#include <sys/types.h>
+#include <sys/stat.h>
+
 static int cp_pfile(char *buff, FILE * fp);
 
 static char* rline(const char *seek_str,char * buff,int sizebuff,FILE * fp);
@@ -147,7 +151,7 @@ int get_so_vma(pid_t pid_chkp, int pretag){
         pid_b_codepatch_ret.retexit=retexit;
     }
 
-    fprintf(stdout,"vma info:%s",buff);
+    fprintf(stdout,"vma info:%s\n",buff);
 
     return 0;
 
@@ -216,7 +220,55 @@ void childinfo(pid_t pid_a, pid_t pid_b){
     pid_infos[0].pidno=pid_a;
     pid_infos[0].cpuallowed=get_taskstat(pid_a);
     pid_infos[0].so_vma=&pid_a_codepatch_ret;
+    pid_infos[0].layer=0x00000000;
+    pid_infos[0].bak=&bak_infos[0];
     pid_infos[1].pidno=pid_b;
     pid_infos[1].cpuallowed=get_taskstat(pid_b);
     pid_infos[1].so_vma=&pid_b_codepatch_ret;
+    pid_infos[1].layer=0x00000000;
+    pid_infos[1].bak=&bak_infos[1];
+}
+
+/**
+ * function: 检查fifo,
+ * 创建文件备份路径，设置文件所有权给组用户
+ * 链接第一个执行路径
+ */
+int init_chkp(){
+    global_compare=calloc(1,sizeof(comparepoint));
+    bakinfo *tmpbak=&bak_infos[0];
+    tmpbak->count=0;
+    tmpbak->top=0;
+    for(int i=0;i<BAK_THRD_LAYER;i++){
+        tmpbak->pidno_bak[i]=0;
+    }
+    pthread_spin_init(&tmpbak->lock, PTHREAD_PROCESS_PRIVATE);
+    tmpbak=&bak_infos[1];
+    tmpbak->count=0;
+    tmpbak->top=0;
+    for(int i=0;i<BAK_THRD_LAYER;i++){
+        tmpbak->pidno_bak[i]=0;
+    }
+    pthread_spin_init(&tmpbak->lock, PTHREAD_PROCESS_PRIVATE);
+
+    bakpool *pool=&bak_pool;
+    pool->next_path=0;
+    pool->used=0;
+    pthread_spin_init(&(pool->lock), PTHREAD_PROCESS_PRIVATE);
+
+    char tmp_mkdir[]="/tmp/dup_run/bak_ ";
+    int subchar=strlen(tmp_mkdir);
+    for(int i=BAK_THRD_LAYER;i>=0;i--){
+        pool->suffix[i]=0x41+i;
+        tmp_mkdir[subchar-1]=0x41+i;
+        mkdir(tmp_mkdir,S_IRWXO); //S_IRWXG
+    }
+    
+    char tmp_ln[60]="ln -sf ";
+    strcat(tmp_ln,tmp_mkdir);
+    strcat(tmp_ln," /tmp/dup_run/bak_0");
+    system("rm -rf /tmp/dup_run/bak_0");
+    system("chmod u+rwx /tmp/dup_run/bak*");
+    system(tmp_ln);
+
 }
