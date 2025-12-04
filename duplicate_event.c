@@ -402,6 +402,8 @@ int tracedata(pid_t pid_chkp){
 *系统调用信息修改
 *系统调用分为修改，不修改
 *修改的调用分为：1.要用父进程的信息 2.要对进程状态或者外部系统做修改，对应的1.直接拿父进程信息 2.短暂等待，等两个进程同步后修改父进程状态或外部系统
+*要注意有一部分系统调用的入口出口特殊的情况，12不匹配
+*有一部分系统调用嵌套的情况，入口后不是立刻拿到出口，后续执行一次继续执行拿到的调用信息是NONE型。解决方案是0就退出，入口出口分开，给出口更高的优先级！
 */
 /*
 *调用处理
@@ -430,9 +432,21 @@ int tmp_syscall(int pid, int cyc_num,sysevent* sysinfo) {
     ptrace_ret=ptrace(PTRACE_GETREGS,pid,0,&debug_regs);
     ptrace_ret=ptrace(PTRACE_GET_SYSCALL_INFO,pid,sizeof(struct ptrace_syscall_info),&tmp_sysinfo);
     
-    if(tmp_sysinfo.op==PTRACE_SYSCALL_INFO_NONE)
+    if(tmp_sysinfo.op==PTRACE_SYSCALL_INFO_NONE){
+        //嵌套在此处逃逸，需要避免逃逸后历史项的有效位被设置
+        memset(sysinfo,0,sizeof(sysevent));
         return 2;
-
+    }
+    
+    if(tmp_sysinfo.op==PTRACE_SYSCALL_INFO_EXIT){
+        sysinfo->event_type=DEFAULT_SYSTYPE;
+        sysinfo->ret_value=tmp_sysinfo.exit.rval;
+        if(cyc_num==1){
+            //如果不是从entry进入的，就抹去call_nr,防止历史数据被置为有效位
+            sysinfo->called_nr=0;
+        }
+        return 0;
+    }
 
     //nr_syscall=debug_regs.orig_rax;
     nr_syscall=tmp_sysinfo.entry.nr;
@@ -460,10 +474,10 @@ int tmp_syscall(int pid, int cyc_num,sysevent* sysinfo) {
     }
 
      
-    //再处理同步
+    //再处理同步，
     if( tmp_sysinfo.op == PTRACE_SYSCALL_INFO_ENTRY & sysinfo->event_type < 0){
+        //写阻塞同步
         return sysinfo->event_type;
-
     }else{
         //entry-exit匹配的，需要直到本次syscall正确退出
         ptrace_ret=ptrace(PTRACE_SYSCALL,pid,0,0);
