@@ -1,4 +1,5 @@
 #include "duplicate_common.h"
+#include "duplicate_event.h"
 #include "duplicate_save.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -398,15 +399,6 @@ int save_chkp(){
 }
 
 
-/**
- * return:
- * parameter:
- * function: 
- * 恢复后的执行过程中，如果有的写入文件，都应该能在当前bak路径下找。
- */
-void rollback(){
-    fprintf(stdout,"thrd rollback\n");
-}
 
 int unhealth_chk(){
 
@@ -430,14 +422,8 @@ int thrdstatus_set(pidinfo *setthrd,int record_verifynum){
 * 
 */
 int thrd_update_status(int pid_chkp, int record_verifynum, cfifo* tmp_slice){
-    pidinfo *trap_thrd;
-
-    if(pid_infos[0].pidno==pid_chkp)
-    {
-        trap_thrd=&pid_infos[0];
-    }else{
-        trap_thrd=&pid_infos[1];
-    }
+    pidinfo *trap_thrd, *trap_other;
+    trap_thrd=which_trapped(pid_chkp,&(*trap_other));
 
     if(__glibc_unlikely(__THRD_IS_ROLLBACK(trap_thrd))){
         //设置进程回退到检查点。
@@ -455,15 +441,21 @@ int thrd_update_status(int pid_chkp, int record_verifynum, cfifo* tmp_slice){
     {
         if(__THRD_IS_AHEAD(trap_thrd)==0)
         {
+            __THRD_UNSET_AHEAD(trap_other);
+             //trap_other->wr_entry=tmp_slice;
             __THRD_SET_AHEAD(trap_thrd);
         }
         fprintf(stdout,"thrd set ahead\n");
     }else if (cfifo_available == 0)
     {
         /* code */
-        __THRD_SET_WRITEBLOCK(trap_thrd);
-        fprintf(stdout,"write block \n",status);
-        return THRD_WRITEBLOCK_FLAG;
+        if(__THRD_IS_AHEAD(trap_thrd)==1)
+        {
+            __THRD_SET_WRITEBLOCK(trap_thrd);
+            trap_thrd->wr_entry=tmp_slice;
+            fprintf(stdout,"save458:write block \n",status);
+            return THRD_WRITEBLOCK_FLAG;
+        }
     }
     
 
@@ -476,7 +468,7 @@ int thrd_update_status(int pid_chkp, int record_verifynum, cfifo* tmp_slice){
         if(status == THRD_WRITEBLOCK_FLAG)
         {
             //写阻塞了，不需要后续的CONT，挂着
-            fprintf(stdout,"write block \n",status);
+            fprintf(stdout,"save473:write block \n",status);
             return THRD_WRITEBLOCK_FLAG;
         }
         return THRD_AHEAD_FLAG;

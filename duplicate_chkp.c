@@ -140,3 +140,37 @@ int bak_insert(pidinfo* trapthrd,pid_t collect){
 
 }
 
+/**
+ * return:
+ * parameter:
+ * function: 
+ * 恢复后的执行过程中，如果有的写入文件，都应该能在当前bak路径下找。
+ * 清除执行进程
+ * 路径切换
+ * pid信息维护
+ * 切换新进程
+ */
+void rollback(){
+    fprintf(stdout,"thrd rollback\n");
+    pidinfo *thrd_a,*thrd_b;
+    pid_t new_a,new_b;
+    thrd_a = &pid_infos[0];
+    thrd_b = &pid_infos[1];
+    
+    recycle_pidno(thrd_a->pidno);
+    recycle_pidno(thrd_b->pidno);
+
+    if(circ_stack_pop(thrd_a->bak,&new_a) & circ_stack_pop(thrd_b->bak,&new_b))
+    {
+        restore_file();
+        thrd_a->pidno=new_a;
+        thrd_b->pidno=new_b;
+    
+        ptrace(PTRACE_SYSCALL,new_a,0,0);
+        ptrace(PTRACE_SYSCALL,new_b,0,0);
+
+    }else{
+        perror("bak empty, no chkp created \n");
+    }
+    
+}

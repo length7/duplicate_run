@@ -13,7 +13,7 @@ extern chkp_buff *thrdbuff;
 extern comparepoint *global_compare;
 
 
-pidinfo* which_trapped(int pid_chkp);
+pidinfo* which_trapped(int pid_chkp, pidinfo* trap_other);
 int substitude(int orig_syscall);
 int block(int syscall_nr);
 int tmp_syscall(int pid, int cyc_num, sysevent* sysinfo);
@@ -21,3 +21,4 @@ int trace_compare(pidinfo* trap_thrd,int systype);
 int thrd_syscall_exec(pidinfo* trap_thrd,int nr,long ret);
 int thrd_syscall_modify(int nr);
 int syscall_emu(pidinfo* trap_thrd);
+int syscall_process(int pid_chkp,pidinfo* trap_thrd);

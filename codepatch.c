@@ -6,10 +6,15 @@
 
 #include <sys/ptrace.h>
 
-
 #include <sched.h>
 #include <signal.h>
 #include <unistd.h>
+
+#define __NR_replace_fd_file 448
+
+__attribute__((no_instrument_function)) int bond_monitor(pid_t mon_pid){
+    
+}
 
 __attribute__((no_instrument_function))  int thrd_stop(){
     int ppid=getppid();
@@ -105,6 +110,8 @@ void __cyg_profile_func_enter(void *func, void *caller) {
         mon_pid=getppid();
         //mon_pid=471081;
         raise(SIGSTOP);
+        //回收子进程资源
+        signal( SIGCHLD, SIG_IGN);
         flag_firstin=0;
     };
     //raise(SIGSTOP);
@@ -140,6 +147,7 @@ void __cyg_profile_func_exit(void *func, void *caller) {
     bak_flag=fork();
     if(bak_flag ==0 )
     {
+        bond_monitor(mon_pid);
         //更改parent，备份进程指定收养人
         pret=ptrace(PTRACE_ATTACH,mon_pid,NULL,NULL);
 
@@ -148,9 +156,14 @@ void __cyg_profile_func_exit(void *func, void *caller) {
 
         //根据手册，ATTACH附加发SIGSTOP。如果在进程附加期间有其他信号被同时送达tracer，
         //导致SIGSTOP丢失，tracer有一定可能会因收不到信号使其一直阻塞。
+        raise(SIGSTOP);
+    }else{
+        //system("tree /tmp/dup_run");
+        raise(SIGSTOP);
 
+        syscall(__NR_replace_fd_file);
     }
-    raise(SIGSTOP);
+    
     __asm__ __volatile__("nop");
     __asm__ __volatile__("nop");
     __asm__ __volatile__ ("nop");

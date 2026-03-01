@@ -235,12 +235,14 @@ void childinfo(pid_t pid_a, pid_t pid_b){
  * 链接第一个执行路径
  */
 int init_chkp(){
+    system("rm -rf /tmp/dup_run");
+    system("mkdir /tmp/dup_run");
     global_compare=calloc(1,sizeof(comparepoint));
     bakinfo *tmpbak=&bak_infos[0];
     tmpbak->count=0;
     tmpbak->top=0;
     for(int i=0;i<BAK_THRD_LAYER;i++){
-        tmpbak->pidno_bak[i]=0;
+        tmpbak->pidno_bak[i]= 0;
     }
     pthread_spin_init(&tmpbak->lock, PTHREAD_PROCESS_PRIVATE);
     tmpbak=&bak_infos[1];
@@ -252,7 +254,7 @@ int init_chkp(){
     pthread_spin_init(&tmpbak->lock, PTHREAD_PROCESS_PRIVATE);
 
     bakpool *pool=&bak_pool;
-    pool->next_path=0;
+    pool->next_path=1;
     pool->used=0;
     pthread_spin_init(&(pool->lock), PTHREAD_PROCESS_PRIVATE);
 

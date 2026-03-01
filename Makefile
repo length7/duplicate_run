@@ -11,7 +11,7 @@ wrapped_workpath:
 	gcc -g -fPIC -shared wrapped_workpath.c -o wrapped_workpath.so
 
 duplicate_run : duplicate_common.o duplicate_init.o duplicate_save.o duplicate_event.o duplicate_chkp.o duplicate_run.o
-	gcc -g -o test.elf duplicate_common.c duplicate_init.c duplicate_save.c duplicate_event.c duplicate_chkp.c duplicate_run.c 
+	gcc -g -o test.elf duplicate_common.c duplicate_init.c duplicate_save.c duplicate_event.c duplicate_chkp.c duplicate_run.c duplicate_common.h 
 	#gcc -g -o test.elf duplicate_common.o duplicate_init.o duplicate_save.o duplicate_event.o duplicate_run.o 
 	#gcc -g -o test.elf duplicate_common.o duplicate_init.o duplicate_save.o duplicate_run.o 
 

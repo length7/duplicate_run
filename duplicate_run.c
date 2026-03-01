@@ -438,6 +438,7 @@ int main(int argc, char *argv[]) {
     //捕获函数，页面创建检查点，需要区分发出此信号的子进程号，需要携带额外信息。
     sigaction (SIGTRAP, &trap_act, &oldact);
 
+    
     //捕获函数，回滚
     signal ( SIGUSR1, rollback);//SIGROLLBACK=SIGUSR1
     signal ( SIGUSR2, rollback);
@@ -539,26 +540,31 @@ int main(int argc, char *argv[]) {
     cfifo* compare=&(global_compare->tmp_slice);
 
     
-    pidinfo *trap_thrd;
+    pidinfo *trap_thrd,*trap_other;
     unsigned long eventmsg;
     struct ptrace_syscall_info tmp_sysinfo;
     struct pt_regs debug_regs;
         
     while(1)
     {
+        if(pid_infos[0].pidno==-5 & pid_infos[1].pidno==-5)
+            goto process_end;
 
         //等待所有子进程的返回信息、暂停信息
         pid_chkp=waitpid(-1, &status,0L);//0
-        
 
         if(pid_infos[0].pidno==pid_chkp)
         {
             trap_thrd=&pid_infos[0];
+            trap_other=&pid_infos[1];
         }else if(pid_infos[1].pidno==pid_chkp){
             trap_thrd=&pid_infos[1];
+            trap_other=&pid_infos[0];
         }else{
-            ptrace(PTRACE_SEIZE,pid_chkp,0,ptrace_flag);
-            fprintf(stdout,"bak thrd %d\n",pid_chkp);
+            if(pid_chkp>0){
+                ptrace(PTRACE_SEIZE,pid_chkp,0,ptrace_flag);
+                fprintf(stdout,"565:bak thrd %d\n",pid_chkp);
+            }
             continue;
         }
 
@@ -577,12 +583,20 @@ int main(int argc, char *argv[]) {
             switch(__WSTOPSIG(status))
             {
                 case (0x80|SIGTRAP):
+                    //syscall_process(pid_chkp, trap_thrd);
                     
                     //syscall处
                     //分类修改/不修改
                     //ptrace_ret=ptrace(PTRACE_GETSIGINFO,pid_chkp,sizeof(siginfo_t),&trace_stopsig);
                     //syscall-entry-stop
                     systype=tmp_syscall(pid_chkp,0,&(trap_thrd->wr_entry->save_events));
+
+                    if(systype == 5){
+                        //若子程序退出则剥离跟踪状态
+                        ptrace(PTRACE_DETACH,pid_chkp,NULL,NULL);
+                        trap_thrd->pidno=-5;
+                        break;
+                    }
 
                     //##TODO 结果比较，出队
                     if(__THRD_IS_AHEAD(trap_thrd)==0)
@@ -597,6 +611,7 @@ int main(int argc, char *argv[]) {
                     }
                     thrd_update_verifynum(&record_verifynum,trap_thrd);
                     
+
                     tmp_int=bak_insert(trap_thrd,collect_thrd(pid_chkp));
                     if(tmp_int==0)
                     {
@@ -610,8 +625,10 @@ int main(int argc, char *argv[]) {
                     }
 
                     //syscall-exit-stop
-
                     
+                    if((cfifo_items()> 0) & __THRD_IS_WRITEBLOCK(trap_other)){
+                        syscall_process(trap_other->pidno,trap_other);
+                    }
                     break;
                 case SIGSTOP:
                     //so_vma判断
@@ -626,7 +643,7 @@ int main(int argc, char *argv[]) {
                         trap_thrd=&pid_infos[1];
                         ptrace(PTRACE_SYSCALL,pid_chkp,0,0);
                     }else{
-                        fprintf(stdout,"bak thrd %d\n",pid_chkp);
+                        fprintf(stdout,"run644:bak thrd %d\n",pid_chkp);
                         //##TODO:加入备份数据
                         break;
                     }
@@ -659,6 +676,9 @@ int main(int argc, char *argv[]) {
 
         fprintf(stdout,"print items in fifo %d \n",cfifo_items());
     }
+   
+process_end:
+
     free_chkpbuff();
     return 0;
 }

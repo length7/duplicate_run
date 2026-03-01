@@ -2,6 +2,7 @@
 #include "duplicate_event.h"
 #include "duplicate_save.h"
 #include "duplicate_init.h"
+#include "duplicate_chkp.h"
 #include "gen_sysidt.h"
 #include <linux/ptrace.h>
 #include <sys/wait.h>
@@ -10,13 +11,15 @@
 #include <unistd.h>
 
 
-pidinfo* which_trapped(int pid_chkp){
+pidinfo* which_trapped(int pid_chkp, pidinfo* trap_other){
     pidinfo *trap_thrd;
     if(pid_infos[0].pidno==pid_chkp)
     {
         trap_thrd=&pid_infos[0];
+        trap_other=&pid_infos[1];
     }else{
         trap_thrd=&pid_infos[1];
+        trap_other=&pid_infos[0];
     }
     return trap_thrd;
 }
@@ -39,7 +42,7 @@ int trace_compare(pidinfo* trap_thrd,int systype){
          //比较没有通过的话，先做健康状态的更新
         unhealth_chk();
         //选中回退的进程，向选中的进程发送暂停信号，检查点搬进去
-        rollback(trap_thrd->pidno);
+        rollback();
         //如果落后进程RB状态，缓存不动，若领先进程RB，缓存清空并把读进程的写数据memcpy放头上
         //把读进程的数据放头上需要看读数据是不有效的，落后进程每次对比后的写项指针应该在对比后清空NUll
         //更新状态：，缓存清除RB、健康标志。
@@ -194,6 +197,7 @@ int syscall_emu(pidinfo* trap_thrd){
     char buff[4096];
     int flag=0;
     int emu_ret;
+    int offset;
     int nr=trap_thrd->wr_entry->save_events.called_nr;
     // 1. 获取目标进程的 pidfd
     int pidfd = syscall(SYS_pidfd_open, trap_thrd->pidno, 0);
@@ -211,6 +215,16 @@ int syscall_emu(pidinfo* trap_thrd){
             count=trap_thrd->wr_entry->save_events.arg2;
             count=count+4;
             ptrace_readcntg(trap_thrd->pidno,trap_thrd->wr_entry->save_events.arg1,&(buff[4]),count);
+
+        case SYS_pwrite64:
+            targetfd=trap_thrd->wr_entry->save_events.arg0;
+            count=trap_thrd->wr_entry->save_events.arg2;
+            count=count+4;
+            offset=trap_thrd->wr_entry->save_events.arg3;
+            ptrace_readcntg(trap_thrd->pidno,trap_thrd->wr_entry->save_events.arg1,&(buff[4]),count);
+        
+        case SYS_process_vm_writev:
+
     }
 
     //重定向
@@ -227,6 +241,8 @@ int syscall_emu(pidinfo* trap_thrd){
     {
         case SYS_write:
             emu_ret=write(ret,buff,count);
+        case SYS_pwrite64:
+            emu_ret=pwrite(ret,buff,count,offset);
     }
     
     fprintf(stdout,"check write success %d \n",emu_ret);
@@ -254,7 +270,7 @@ int tracedata(pid_t pid_chkp){
     static cfifo chk_rbuff ;
     cfifo *cfifo_ptr,*cfifo_ro;
     char* raddr ;
-    pidinfo* trap_thrd;
+    pidinfo *trap_thrd,*trap_other;
 
     //GETSIGINFO拿到的是这个子进程最新的信号量,非SIGTRAP提前返回，返回值1
     ptrace(PTRACE_PEEKSIGINFO, pid_chkp, 0, &info);
@@ -265,7 +281,7 @@ int tracedata(pid_t pid_chkp){
         fprintf(stdout,"tracedata check siginfo ,signo %d, sigcode(user) %d\n",info.si_signo,info.si_code);
     }
 
-    trap_thrd=which_trapped(pid_chkp);    
+    trap_thrd=which_trapped(pid_chkp,&(*trap_other));    
 
     if(__glibc_unlikely(__THRD_IS_ROLLBACK(trap_thrd))){
         //设置进程回退到检查点。
@@ -286,6 +302,13 @@ int tracedata(pid_t pid_chkp){
         if(__THRD_IS_AHEAD(trap_thrd)==0)
         {
             __THRD_SET_AHEAD(trap_thrd);
+            //clear writeblock flag and weakup sleep thrd
+            if(__THRD_IS_WRITEBLOCK(trap_other)){
+                //trap_other->wr_entry=tmp_slice;
+                __THRD_UNSET_WRITEBLOCK(trap_other);
+                
+            }
+
         }
         fprintf(stdout,"thrd set ahead\n");
     }
@@ -302,7 +325,7 @@ int tracedata(pid_t pid_chkp){
     if(status == THRD_WRITEBLOCK_FLAG)
     {
         //写阻塞了，不需要后续的CONT，挂着
-        fprintf(stdout,"write block \n",status);
+        fprintf(stdout,"event:write block \n",status);
         return status;
     }
     //fprintf(stdout,"stdout 2 \n %lx \t %lx \n",status, trap_thrd->thrd_info);
@@ -412,11 +435,13 @@ int tracedata(pid_t pid_chkp){
 *return 0：直接处理
 *return 1：领先进程缓存结果，落后进程读缓存
 *return 2：SYSNONE类型
+*return 5: 退出函数
 */
 int tmp_syscall(int pid, int cyc_num,sysevent* sysinfo) {
     cyc_num++;
     if(cyc_num>20) 
     {
+        rollback();
         perror("loop boom\n");
         return -2;
     }
@@ -439,8 +464,9 @@ int tmp_syscall(int pid, int cyc_num,sysevent* sysinfo) {
     }
     
     if(tmp_sysinfo.op==PTRACE_SYSCALL_INFO_EXIT){
-        sysinfo->event_type=DEFAULT_SYSTYPE;
-        sysinfo->ret_value=tmp_sysinfo.exit.rval;
+        if(sysinfo->event_type=DEFAULT_SYSTYPE){
+            sysinfo->ret_value=tmp_sysinfo.exit.rval;
+        }        
         if(cyc_num==1){
             //如果不是从entry进入的，就抹去call_nr,防止历史数据被置为有效位
             sysinfo->called_nr=0;
@@ -451,7 +477,7 @@ int tmp_syscall(int pid, int cyc_num,sysevent* sysinfo) {
     //nr_syscall=debug_regs.orig_rax;
     nr_syscall=tmp_sysinfo.entry.nr;
     fprintf(stdout,"syscall op:%d ,nr:%d \n",tmp_sysinfo.op,tmp_sysinfo.entry.nr);
-    ptrace_readcntg(pid,tmp_sysinfo.stack_pointer,tmp1,4096);
+    //ptrace_readcntg(pid,tmp_sysinfo.stack_pointer,tmp1,4096);
     if(tmp_sysinfo.op == PTRACE_SYSCALL_INFO_ENTRY )
     {
         //#TODO：修改系统调用逻辑
@@ -479,23 +505,62 @@ int tmp_syscall(int pid, int cyc_num,sysevent* sysinfo) {
         //写阻塞同步
         return sysinfo->event_type;
     }else{
-        //entry-exit匹配的，需要直到本次syscall正确退出
-        ptrace_ret=ptrace(PTRACE_SYSCALL,pid,0,0);
-        waitpid(pid,&status,0);
-        ptrace_ret=ptrace(PTRACE_GET_SYSCALL_INFO,pid,sizeof(struct ptrace_syscall_info),&tmp_sysinfo);
-        if(tmp_sysinfo.op == PTRACE_SYSCALL_INFO_EXIT) //##要不要加上IP或SP做校验？
-        {
-            sysinfo->ret_value=tmp_sysinfo.exit.rval;
-            sysinfo->ip=tmp_sysinfo.instruction_pointer;
-            sysinfo->rsp=tmp_sysinfo.stack_pointer;
-            fprintf(stdout,"syscall ret :%d\n",tmp_sysinfo.exit.rval);
+        if(tmp_sysinfo.op == PTRACE_SYSCALL_INFO_ENTRY & (nr_syscall ==231 | nr_syscall == 60 )){
+            return 5;//5作为结束组标识
+        }
+        else{
+            //entry-exit匹配的，需要直到本次syscall正确退出
+            ptrace_ret=ptrace(PTRACE_SYSCALL,pid,0,0);
+            waitpid(pid,&status,0);
             ptrace_ret=ptrace(PTRACE_GET_SYSCALL_INFO,pid,sizeof(struct ptrace_syscall_info),&tmp_sysinfo);
-            return sysinfo->event_type;
-        }else{
-            tmp_syscall(pid,cyc_num,sysinfo);
+            if(tmp_sysinfo.op == PTRACE_SYSCALL_INFO_EXIT) //##要不要加上IP或SP做校验？
+            {
+                if(sysinfo->event_type==DEFAULT_SYSTYPE)
+                {
+                    sysinfo->ret_value=tmp_sysinfo.exit.rval;
+                    sysinfo->ip=tmp_sysinfo.instruction_pointer;
+                    sysinfo->rsp=tmp_sysinfo.stack_pointer;
+                    fprintf(stdout,"syscall ret :%d\n",tmp_sysinfo.exit.rval);
+                    ptrace_ret=ptrace(PTRACE_GET_SYSCALL_INFO,pid,sizeof(struct ptrace_syscall_info),&tmp_sysinfo);
+                    return sysinfo->event_type;
+                }else{
+                    if(thrdbuff->buffsize>0){
+                        sysinfo->ret_value=thrdbuff->chkp_head->save_status.curr_regs.rax;
+                        debug_regs.rax=sysinfo->ret_value;
+                    }else{
+                        sysinfo->ret_value=tmp_sysinfo.exit.rval;
+                    }
+                    ptrace(PTRACE_SETREGS,pid,0,&debug_regs);
+                }
+            }else{
+                tmp_syscall(pid,cyc_num,sysinfo);
+            }
         }
     }
 
     //#TODO 不是所有的nr都有entry和exit，还需要额外的出口给只有entry——kill、exit；只有exit——seccomp
     //单次提前return
+}
+
+int syscall_process(int pid_chkp,pidinfo* trap_thrd){
+    int systype,record_verifynum;
+    //syscall处理
+    //分类修改/不修改
+    //ptrace_ret=ptrace(PTRACE_GETSIGINFO,pid_chkp,sizeof(siginfo_t),&trace_stopsig);
+    //syscall-entry-stop
+    //##TODO 结果比较，出队
+ 
+        systype=tmp_syscall(pid_chkp,0,&(trap_thrd->wr_entry->save_events));
+        if(systype == 5){
+            //若子程序退出则剥离跟踪状态
+            ptrace(PTRACE_DETACH,pid_chkp,NULL,NULL);
+            return 5;
+        }
+        trace_compare(trap_thrd,systype);
+        thrdstatus_set(trap_thrd,record_verifynum);
+        thrd_update_verifynum(&record_verifynum,trap_thrd);
+    
+        __THRD_UNSET_WRITEBLOCK(trap_thrd);
+        ptrace(PTRACE_SYSCALL,trap_thrd->pidno,NULL,NULL);
+
 }

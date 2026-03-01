@@ -24,7 +24,7 @@ int thrd_update_verifynum(int *ppid_verifynum,pidinfo* trap_thrd);
 int save_chkp();
 int destory_chkp();
 
-void rollback();
+
 int unhealth_chk();
 int thrdstatus_set(pidinfo *trap_thrd,int record_verifynum);
 int thrd_update_status(int pid_chkp, int record_verifynum, cfifo* tmp_slice);
