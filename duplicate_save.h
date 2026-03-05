@@ -14,7 +14,7 @@
 
 cfifo* create_chkpbuff(int buffsize);
 int free_chkpbuff();
-
+void clean_chkpbuff(int buffcap);
 int cfifo_items();
 cfifo* cfifo_r();
 int new_verifynum(cfifo* newdata);

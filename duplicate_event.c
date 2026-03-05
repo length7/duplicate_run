@@ -11,15 +11,15 @@
 #include <unistd.h>
 
 
-pidinfo* which_trapped(int pid_chkp, pidinfo* trap_other){
+pidinfo* which_trapped(int pid_chkp, pidinfo** trap_other){
     pidinfo *trap_thrd;
     if(pid_infos[0].pidno==pid_chkp)
     {
         trap_thrd=&pid_infos[0];
-        trap_other=&pid_infos[1];
+        *trap_other=&pid_infos[1];
     }else{
         trap_thrd=&pid_infos[1];
-        trap_other=&pid_infos[0];
+        *trap_other=&pid_infos[0];
     }
     return trap_thrd;
 }
@@ -39,6 +39,7 @@ int trace_compare(pidinfo* trap_thrd,int systype){
     fprintf(stdout,"read thrd:%d checkstatus %d",trap_thrd->pidno,res);
     if(res)
     {
+        __THRD_SET_ROLLBACK(trap_thrd);
          //比较没有通过的话，先做健康状态的更新
         unhealth_chk();
         //选中回退的进程，向选中的进程发送暂停信号，检查点搬进去
@@ -257,6 +258,7 @@ int syscall_emu(pidinfo* trap_thrd){
 
 }
 
+//流程，仅用于梳理思路
 int tracedata(pid_t pid_chkp){
 
     //用最初的初始化校验值，后续此初始化被忽略。
@@ -281,7 +283,7 @@ int tracedata(pid_t pid_chkp){
         fprintf(stdout,"tracedata check siginfo ,signo %d, sigcode(user) %d\n",info.si_signo,info.si_code);
     }
 
-    trap_thrd=which_trapped(pid_chkp,&(*trap_other));    
+    trap_thrd=which_trapped(pid_chkp,&(trap_other));    
 
     if(__glibc_unlikely(__THRD_IS_ROLLBACK(trap_thrd))){
         //设置进程回退到检查点。
@@ -450,9 +452,9 @@ int tmp_syscall(int pid, int cyc_num,sysevent* sysinfo) {
     int status;
     struct ptrace_syscall_info tmp_sysinfo;
     struct pt_regs debug_regs;
-
+    pidinfo *trap_thrd,*trap_other;
     char tmp1[4096];
-
+    trap_thrd=which_trapped(pid,&trap_other);
 
     ptrace_ret=ptrace(PTRACE_GETREGS,pid,0,&debug_regs);
     ptrace_ret=ptrace(PTRACE_GET_SYSCALL_INFO,pid,sizeof(struct ptrace_syscall_info),&tmp_sysinfo);
@@ -505,6 +507,9 @@ int tmp_syscall(int pid, int cyc_num,sysevent* sysinfo) {
         //写阻塞同步
         return sysinfo->event_type;
     }else{
+        //前面非入口已经提前返回，所以只有event_type==0 或event_type>0
+
+        //先处理特殊情况，程序退出
         if(tmp_sysinfo.op == PTRACE_SYSCALL_INFO_ENTRY & (nr_syscall ==231 | nr_syscall == 60 )){
             return 5;//5作为结束组标识
         }
@@ -512,23 +517,32 @@ int tmp_syscall(int pid, int cyc_num,sysevent* sysinfo) {
             //entry-exit匹配的，需要直到本次syscall正确退出
             ptrace_ret=ptrace(PTRACE_SYSCALL,pid,0,0);
             waitpid(pid,&status,0);
+            ptrace_ret=ptrace(PTRACE_GETREGS,pid,0,&debug_regs);
             ptrace_ret=ptrace(PTRACE_GET_SYSCALL_INFO,pid,sizeof(struct ptrace_syscall_info),&tmp_sysinfo);
             if(tmp_sysinfo.op == PTRACE_SYSCALL_INFO_EXIT) //##要不要加上IP或SP做校验？
             {
+                //无特殊处理的匹配
                 if(sysinfo->event_type==DEFAULT_SYSTYPE)
                 {
                     sysinfo->ret_value=tmp_sysinfo.exit.rval;
                     sysinfo->ip=tmp_sysinfo.instruction_pointer;
                     sysinfo->rsp=tmp_sysinfo.stack_pointer;
-                    fprintf(stdout,"syscall ret :%d\n",tmp_sysinfo.exit.rval);
+                    fprintf(stdout,"event528：syscall ret :%d\n",tmp_sysinfo.exit.rval);
                     ptrace_ret=ptrace(PTRACE_GET_SYSCALL_INFO,pid,sizeof(struct ptrace_syscall_info),&tmp_sysinfo);
                     return sysinfo->event_type;
                 }else{
-                    if(thrdbuff->buffsize>0){
-                        sysinfo->ret_value=thrdbuff->chkp_head->save_status.curr_regs.rax;
+                //需要覆盖返回值的匹配    
+                    if((__THRD_IS_AHEAD(trap_thrd)==0 ) & (thrdbuff->chkp_head->save_events.called_nr == nr_syscall)){
+                        sysinfo->ret_value=thrdbuff->chkp_head->save_events.ret_value;
+                        sysinfo->ip=tmp_sysinfo.instruction_pointer;
+                        sysinfo->rsp=tmp_sysinfo.stack_pointer;
+                        fprintf(stdout,"event537：syscall ret :%d\n",sysinfo->ret_value);
                         debug_regs.rax=sysinfo->ret_value;
                     }else{
                         sysinfo->ret_value=tmp_sysinfo.exit.rval;
+                        sysinfo->ip=tmp_sysinfo.instruction_pointer;
+                        sysinfo->rsp=tmp_sysinfo.stack_pointer;
+                        fprintf(stdout,"event543：syscall ret :%d\n",sysinfo->ret_value);
                     }
                     ptrace(PTRACE_SETREGS,pid,0,&debug_regs);
                 }
@@ -550,17 +564,23 @@ int syscall_process(int pid_chkp,pidinfo* trap_thrd){
     //syscall-entry-stop
     //##TODO 结果比较，出队
  
-        systype=tmp_syscall(pid_chkp,0,&(trap_thrd->wr_entry->save_events));
-        if(systype == 5){
-            //若子程序退出则剥离跟踪状态
-            ptrace(PTRACE_DETACH,pid_chkp,NULL,NULL);
-            return 5;
-        }
+
+    systype=tmp_syscall(pid_chkp,0,&(trap_thrd->wr_entry->save_events));
+    if(systype == 5){
+        //若子程序退出则剥离跟踪状态
+        ptrace(PTRACE_DETACH,pid_chkp,NULL,NULL);
+        return 5;
+    }
+    //落后结果比较，出队
+    if(__THRD_IS_AHEAD(trap_thrd)==0)
+    {
         trace_compare(trap_thrd,systype);
         thrdstatus_set(trap_thrd,record_verifynum);
-        thrd_update_verifynum(&record_verifynum,trap_thrd);
+    }
     
-        __THRD_UNSET_WRITEBLOCK(trap_thrd);
-        ptrace(PTRACE_SYSCALL,trap_thrd->pidno,NULL,NULL);
+    thrd_update_verifynum(&record_verifynum,trap_thrd);
+    
+    __THRD_UNSET_WRITEBLOCK(trap_thrd);
+    ptrace(PTRACE_SYSCALL,trap_thrd->pidno,NULL,NULL);
 
 }

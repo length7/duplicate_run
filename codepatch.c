@@ -149,7 +149,7 @@ void __cyg_profile_func_exit(void *func, void *caller) {
     {
         bond_monitor(mon_pid);
         //更改parent，备份进程指定收养人
-        pret=ptrace(PTRACE_ATTACH,mon_pid,NULL,NULL);
+//        pret=ptrace(PTRACE_ATTACH,mon_pid,NULL,NULL);
 
 
         //INTERRUPT的状态不发信号，WSTOPSIG(status)==SIGTRAP

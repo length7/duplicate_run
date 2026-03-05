@@ -5,7 +5,7 @@
 #include <string.h>
 #include "duplicate_common.h"
 #include "duplicate_chkp.h"
-
+#include "duplicate_save.h"
 
 
 void recycle_pidno(pid_t pidno){
@@ -85,7 +85,7 @@ int rsync_file(){
     char shellcode[80];
 
     pthread_spin_lock(&bak_pool.lock);
-    bak_pool.used=(1 << bak_pool.next_path ) | bak_pool.used ; 
+    bak_pool.used=bak_pool.next_path; //(1 << bak_pool.next_path ) | bak_pool.used ; 
     bak_pool.next_path=(bak_pool.next_path+1)%(BAK_THRD_LAYER+1);
     pthread_spin_unlock(&bak_pool.lock);
 
@@ -105,17 +105,20 @@ int restore_file(){
     char shellcode[80]="rm -rf /tmp/dup_run/bak_0/";
     system(shellcode);
 
-    last_bak=(bak_pool.next_path + BAK_THRD_LAYER) %(BAK_THRD_LAYER +1);
-    if(bak_pool.used & (~(1 << last_bak ))){
+    //MARK!
 
+    //last_bak用于获得next_path-1
+    last_bak=(bak_pool.next_path + BAK_THRD_LAYER) %(BAK_THRD_LAYER +1);
+    if(bak_pool.used == last_bak ){
+        //next-1是used证明存在备份工作区
     }else{
         perror("restore touch empty file\n");
         exit(1);
     }
 
     pthread_spin_lock(&bak_pool.lock);
-    bak_pool.used= bak_pool.used & (~(1 << last_bak )); 
-    bak_pool.next_path=last_bak;
+    bak_pool.next_path=bak_pool.used;
+    bak_pool.used= (last_bak + BAK_THRD_LAYER) %(BAK_THRD_LAYER +1);
     pthread_spin_unlock(&bak_pool.lock);
 
     sprintf(shellcode,"rm -rf /tmp/dup_run/bak_0; ln -sf /tmp/dup_run/bak_%c /tmp/dup_run/bak_0",bak_pool.suffix[bak_pool.next_path]);
@@ -160,6 +163,36 @@ void rollback(){
     recycle_pidno(thrd_a->pidno);
     recycle_pidno(thrd_b->pidno);
 
+    if(thrd_a->bak->count == 0 | thrd_b->bak->count == 0){
+        fprintf(stdout,"error occurred ,thrd bak empty\n");
+        exit(1);
+    }
+
+    //平衡一下备份进程的进度，多的不成对的先丢弃，
+    //备份进程的创建目前不是同步的，不同步的回退不用修改前面的对比流程，而且未来也许做单进程回退恢复?
+    
+    //丢弃不成对的备份进程
+    if(thrd_a->bak->count != thrd_b->bak->count){
+        if(thrd_a->bak->count > thrd_b->bak->count)
+            circ_stack_pop(thrd_a->bak,&new_a);
+        else
+            circ_stack_pop(thrd_b->bak,&new_b);            
+    }else if(thrd_a->bak->top != thrd_b->bak->top){
+        switch (thrd_a->bak->top - thrd_b->bak->top)
+        {
+        case -1:
+        case  2:    circ_stack_pop(thrd_b->bak,&new_b); break;
+        case  1:
+        case -2:    circ_stack_pop(thrd_a->bak,&new_a); break;
+        default: fprintf(stdout,"check rollback code,it need update for more than 3 layers rollback\n");
+            break;
+        } 
+    }
+
+    //目前是全部回卷，还没对比的信息应该清空。
+    clean_chkpbuff(10);//CFIFO_ITEMS
+
+    //已准备好唤醒备份进程
     if(circ_stack_pop(thrd_a->bak,&new_a) & circ_stack_pop(thrd_b->bak,&new_b))
     {
         restore_file();

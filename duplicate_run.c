@@ -602,13 +602,18 @@ int main(int argc, char *argv[]) {
                     if(__THRD_IS_AHEAD(trap_thrd)==0)
                     {
                         trace_compare(trap_thrd,systype);
+                        if(__THRD_IS_ROLLBACK(trap_thrd) | __THRD_IS_ROLLBACK(trap_other))
+                            break;//回退则可提取结束
                         thrdstatus_set(trap_thrd,record_verifynum);
                     }else{
+                        //如果是领先的，需要处理特殊的emu类型，此处是领先进程写入的提前返回
                         if(systype<0){
                             thrd_update_verifynum(&record_verifynum,trap_thrd);
                             continue;
-                        }
+                        }   
                     }
+                    if(__THRD_IS_ROLLBACK(trap_thrd) | __THRD_IS_ROLLBACK(trap_other))
+                        break;//回退则可提取结束
                     thrd_update_verifynum(&record_verifynum,trap_thrd);
                     
 
@@ -618,6 +623,9 @@ int main(int argc, char *argv[]) {
                         rsync_file();
                         ptrace_ret=ptrace(PTRACE_SYSCALL,pid_chkp,0,0);
                         ptrace_ret=ptrace(PTRACE_SYSCALL,pid_slot,0,0);
+
+                        //下一行用于测试##@##@@###
+                        //kill(pid_chkp, SIGKILL);
                     }else if(tmp_int == 1){
                         pid_slot=pid_chkp;
                     }else{
@@ -626,7 +634,7 @@ int main(int argc, char *argv[]) {
 
                     //syscall-exit-stop
                     
-                    if((cfifo_items()> 0) & __THRD_IS_WRITEBLOCK(trap_other)){
+                    if((cfifo_items()> 1) & __THRD_IS_WRITEBLOCK(trap_other)){
                         syscall_process(trap_other->pidno,trap_other);
                     }
                     break;
@@ -664,14 +672,17 @@ int main(int argc, char *argv[]) {
 
                     break;
                 default:
-                    fprintf(stdout,"#######signal recive error####### \n");
-                    ptrace(PTRACE_SYSCALL,pid_chkp,0,0);
+                    fprintf(stdout,"#######signal recive error####### 672:%d\n",status);
+                    rollback();
+                    //ptrace(PTRACE_SYSCALL,pid_chkp,0,0);
             }
-        }
-        if(__WIFEXITED(status))
+        }else if(__WIFEXITED(status))
         {
             //#等所有进程结束
             break;
+        }else{
+            fprintf(stdout,"#######signal recive error####### 681:%d\n",status);
+            rollback();
         }
 
         fprintf(stdout,"print items in fifo %d \n",cfifo_items());

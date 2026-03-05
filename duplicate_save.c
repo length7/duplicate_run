@@ -44,6 +44,7 @@ cfifo* create_chkpbuff(int buffcap){
     //for debug
     //memset(thrdbuff->chkp_rear, 0xCCCCCCCC, buffcap * sizeof(cfifo));
     for(int i=0; i<buffcap; i++){
+        memset(cptr,0,sizeof(cfifo));
         cptr->pre_chkp_point=headptr+((buffcap-1+i)%buffcap);
         cptr->next_chkp_point=headptr+((i+1)%buffcap);
         cptr=cptr->next_chkp_point;        
@@ -55,6 +56,31 @@ cfifo* create_chkpbuff(int buffcap){
     //此处不应该用进程pid做最初的校验，第一个verifynum就应该是0. 
     release_cptr=headptr;
     return headptr;
+}
+
+/**
+ * 清空thrdbuff内容，主要用于同步进程回退时清空缓存信息
+ */
+void clean_chkpbuff(int buffcap){
+    cfifo *cptr,*headptr;
+    headptr=release_cptr;
+    memset(release_cptr,0,sizeof(cfifo));
+
+    thrdbuff->buffcapacity=buffcap;
+    thrdbuff->buffsize=buffcap;
+    thrdbuff->chkp_head=headptr;
+    thrdbuff->chkp_rear=headptr;
+    
+    cptr=headptr;
+    for(int i=0; i<buffcap; i++){
+        memset(cptr,0,sizeof(cfifo));
+        cptr->pre_chkp_point=headptr+((buffcap-1+i)%buffcap);
+        cptr->next_chkp_point=headptr+((i+1)%buffcap);
+        cptr=cptr->next_chkp_point;        
+    }
+    cptr->save_status.chkp_num = 0;
+    headptr->save_status.chkp_num=0;
+
 }
 
 /**
@@ -423,14 +449,15 @@ int thrdstatus_set(pidinfo *setthrd,int record_verifynum){
 */
 int thrd_update_status(int pid_chkp, int record_verifynum, cfifo* tmp_slice){
     pidinfo *trap_thrd, *trap_other;
-    trap_thrd=which_trapped(pid_chkp,&(*trap_other));
+    trap_thrd=which_trapped(pid_chkp,&(trap_other));
 
     if(__glibc_unlikely(__THRD_IS_ROLLBACK(trap_thrd))){
-        //设置进程回退到检查点。
 
         //UNHEALTH标识取消
-        //AHEAD标识取消
-        //rollback标志取消
+
+        //rollback标志取消        
+        __THRD_UNSET_ROLLBACK(trap_thrd);
+        __THRD_UNSET_ROLLBACK(trap_other);
         //然后开始执行 CNT
     }
 
@@ -446,13 +473,13 @@ int thrd_update_status(int pid_chkp, int record_verifynum, cfifo* tmp_slice){
             __THRD_SET_AHEAD(trap_thrd);
         }
         fprintf(stdout,"thrd set ahead\n");
-    }else if (cfifo_available == 0)
+    }else if (cfifo_available == 1)
     {
-        /* code */
+        //在仅剩一个可用缓存时就要开始阻塞
         if(__THRD_IS_AHEAD(trap_thrd)==1)
         {
             __THRD_SET_WRITEBLOCK(trap_thrd);
-            trap_thrd->wr_entry=tmp_slice;
+            status=check_verifynum(record_verifynum,trap_thrd);//更正：读缓存的槽不能被用于最后writeblock项的缓存，会被落后进程的读操作覆盖掉，丢失信息。
             fprintf(stdout,"save458:write block \n",status);
             return THRD_WRITEBLOCK_FLAG;
         }
